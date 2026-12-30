@@ -200,8 +200,12 @@ export function GlobalAdminPage() {
               variant="ghost"
               size="sm"
               onClick={async () => {
-                await logout();
-                navigate("/login", { replace: true });
+                try {
+                  await logout();
+                  navigate("/login", { replace: true });
+                } catch (err) {
+                  notify(err instanceof ApiError ? err.message : "Could not sign out", "error");
+                }
               }}
             >
               <LogOut className="h-4 w-4" />
