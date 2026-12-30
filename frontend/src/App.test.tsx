@@ -871,6 +871,219 @@ describe("Roster player JSON import", () => {
   });
 });
 
+describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
+  const ownerAccount = {
+    id: 1,
+    email: "owner@smash.com",
+    display_name: "Wai",
+    email_verified: true,
+    is_superuser: false,
+    can_create_clubs: true,
+    memberships: [
+      {
+        id: 10,
+        role: "owner",
+        status: "approved",
+        club: {
+          id: 1,
+          name: "London Smash",
+          slug: "london-smash",
+          max_courts: 4,
+          timezone: "Europe/London",
+        },
+        linked_player: null,
+      },
+    ],
+  };
+
+  it("resets variance (sigma) to 4.00 for all club players from RosterPage", async () => {
+    let resetPayload: unknown = null;
+    let playersState = [
+      { id: 1, name: "Alice", gender: "F", mu: "31.50", sigma: "2.10", account_id: null, verified: false },
+      { id: 2, name: "Bob", gender: "M", mu: "24.00", sigma: "4.00", account_id: null, verified: false },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(ownerAccount), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/players")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(playersState), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/players/reset-sigma")) {
+        resetPayload = init?.body ? JSON.parse(String(init.body)) : null;
+        playersState = playersState.map((p) => ({ ...p, sigma: "4.00" }));
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ updated_count: 1, total_players: 2, sigma: "4.00" }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/roster"]);
+    expect(await screen.findByText("Alice")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /reset σ to 4/i }));
+    expect(
+      await screen.findByText(/1 of 2 players will have σ reset to 4\.00/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /reset σ to 4\.00/i }));
+
+    expect(await screen.findByText(/reset σ to 4\.00 for 1 player/i)).toBeInTheDocument();
+    expect(resetPayload).toEqual({ sigma: "4.00" });
+  });
+
+  it("previews inactive members, allows unchecking exceptions, and removes selected players", async () => {
+    let removePayload: unknown = null;
+    let playersState = [
+      { id: 1, name: "Active Player", gender: "M", mu: "25.00", sigma: "3.00", account_id: null, verified: false },
+      { id: 2, name: "Old Member", gender: "F", mu: "27.00", sigma: "2.50", account_id: 22, verified: true },
+      { id: 3, name: "Injured Regular", gender: "M", mu: "29.00", sigma: "2.80", account_id: null, verified: false },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(ownerAccount), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/players")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(playersState), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/api/tracker/clubs/london-smash/players/inactive")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              months: 6,
+              cutoff_date: "2026-06-30",
+              players: [
+                {
+                  id: 2,
+                  name: "Old Member",
+                  gender: "F",
+                  mu: "27.00",
+                  sigma: "2.50",
+                  last_attended: "2026-05-01",
+                  created_at: "2025-10-01T10:00:00Z",
+                  linked_account_email: "old@member.com",
+                  membership_role: "member",
+                  will_remove_membership: true,
+                },
+                {
+                  id: 3,
+                  name: "Injured Regular",
+                  gender: "M",
+                  mu: "29.00",
+                  sigma: "2.80",
+                  last_attended: null,
+                  created_at: "2025-11-15T10:00:00Z",
+                  linked_account_email: null,
+                  membership_role: null,
+                  will_remove_membership: false,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/players/remove-inactive")) {
+        removePayload = init?.body ? JSON.parse(String(init.body)) : null;
+        playersState = playersState.filter((p) => p.id !== 2);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              months: 6,
+              cutoff_date: "2026-06-30",
+              removed_players: 1,
+              removed_memberships: 1,
+              removed_player_names: ["Old Member"],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/roster"]);
+    expect(await screen.findByText("Active Player")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /remove inactive/i }));
+    expect(await screen.findByText(/removes membership/i)).toBeInTheDocument();
+    expect(screen.getByText(/last attended: 2026-05-01/i)).toBeInTheDocument();
+    expect(screen.getByText(/never attended · added 2025-11-15/i)).toBeInTheDocument();
+
+    // Uncheck Injured Regular so only Old Member is removed
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes).toHaveLength(2);
+    fireEvent.click(checkboxes[1]);
+
+    fireEvent.click(screen.getByRole("button", { name: /remove 1 player/i }));
+
+    expect(
+      await screen.findByText(/removed 1 inactive player and 1 club membership/i)
+    ).toBeInTheDocument();
+    expect(removePayload).toEqual({ months: 6, player_ids: [2] });
+  });
+});
+
 describe("Session location dropdown, delete session, and club venue settings", () => {
   const clubOwnerMe = {
     id: 1,
@@ -1241,5 +1454,3 @@ describe("Session location dropdown, delete session, and club venue settings", (
     );
   });
 });
-
-

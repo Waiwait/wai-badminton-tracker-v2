@@ -86,6 +86,48 @@ class PlayerBulkImportOut(Schema):
     players: list[PlayerOut]
 
 
+class ResetSigmaIn(Schema):
+    sigma: Decimal = Decimal("4.00")
+
+
+class ResetSigmaOut(Schema):
+    updated_count: int
+    total_players: int
+    sigma: Decimal
+
+
+class InactivePlayerOut(Schema):
+    id: int
+    name: str
+    gender: Literal["M", "F"]
+    mu: Decimal
+    sigma: Decimal
+    last_attended: date | None = None
+    created_at: datetime
+    linked_account_email: str | None = None
+    membership_role: Literal["owner", "admin", "member"] | None = None
+    will_remove_membership: bool = False
+
+
+class InactivePlayersPreviewOut(Schema):
+    months: int
+    cutoff_date: date
+    players: list[InactivePlayerOut]
+
+
+class RemoveInactivePlayersIn(Schema):
+    months: int = 6
+    player_ids: list[int] | None = None
+
+
+class RemoveInactivePlayersOut(Schema):
+    months: int
+    cutoff_date: date
+    removed_players: int
+    removed_memberships: int
+    removed_player_names: list[str]
+
+
 # ---- Sessions ----
 
 

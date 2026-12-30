@@ -127,6 +127,39 @@ export interface PlayerBulkImportResult {
   players: Player[];
 }
 
+export interface ResetSigmaResult {
+  updated_count: number;
+  total_players: number;
+  sigma: string;
+}
+
+export interface InactivePlayer {
+  id: number;
+  name: string;
+  gender: Gender;
+  mu: string;
+  sigma: string;
+  last_attended: string | null;
+  created_at: string;
+  linked_account_email: string | null;
+  membership_role: "owner" | "admin" | "member" | null;
+  will_remove_membership: boolean;
+}
+
+export interface InactivePlayersPreview {
+  months: number;
+  cutoff_date: string;
+  players: InactivePlayer[];
+}
+
+export interface RemoveInactivePlayersResult {
+  months: number;
+  cutoff_date: string;
+  removed_players: number;
+  removed_memberships: number;
+  removed_player_names: string[];
+}
+
 export interface SessionInfo {
   id: number;
   uuid: string;

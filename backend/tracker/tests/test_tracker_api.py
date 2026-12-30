@@ -618,3 +618,228 @@ def test_club_venues_settings_and_save_venue_on_session_mutations(client):
     assert club.venues[-1] == "Sobell Leisure Centre"
 
 
+@pytest.mark.django_db
+def test_reset_club_sigma_and_tenant_isolation(client):
+    club_a, owner_a = _setup_club_with_owner("club-a", "a@test.com")
+    club_b, owner_b = _setup_club_with_owner("club-b", "b@test.com")
+
+    alice = Player.objects.create(club=club_a, name="Alice", gender="F", mu="31.50", sigma="2.10")
+    bob = Player.objects.create(club=club_a, name="Bob", gender="M", mu="24.00", sigma="4.00")
+    cara = Player.objects.create(club=club_a, name="Cara", gender="F", mu="27.25", sigma="1.80")
+    dan = Player.objects.create(club=club_b, name="Dan", gender="M", mu="26.00", sigma="2.50")
+
+    client.force_login(owner_a)
+
+    resp = post_json(client, "/api/tracker/clubs/club-a/players/reset-sigma", {})
+    assert resp.status_code == 200
+    assert resp.json() == {"updated_count": 2, "total_players": 3, "sigma": "4.00"}
+
+    for player, expected_mu in ((alice, "31.50"), (bob, "24.00"), (cara, "27.25")):
+        player.refresh_from_db()
+        assert str(player.sigma) == "4.00"
+        assert str(player.mu) == expected_mu
+
+    # Club B player is untouched
+    dan.refresh_from_db()
+    assert str(dan.sigma) == "2.50"
+
+    # Repeating reset is idempotent
+    second = post_json(client, "/api/tracker/clubs/club-a/players/reset-sigma", {})
+    assert second.status_code == 200
+    assert second.json() == {"updated_count": 0, "total_players": 3, "sigma": "4.00"}
+
+    # Invalid sigma rejected
+    bad = post_json(client, "/api/tracker/clubs/club-a/players/reset-sigma", {"sigma": "0"})
+    assert bad.status_code == 400
+
+    # Tenant isolation: Club B admin cannot reset Club A players
+    client.force_login(owner_b)
+    assert post_json(client, "/api/tracker/clubs/club-a/players/reset-sigma", {}).status_code == 403
+
+
+@pytest.mark.django_db
+def test_preview_and_remove_inactive_players_with_grace_period_and_membership_cleanup(client):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from tracker.services import _subtract_months
+
+    club_a, owner_a = _setup_club_with_owner("club-a", "a@test.com")
+    club_b, owner_b = _setup_club_with_owner("club-b", "b@test.com")
+
+    today = timezone.localdate()
+    cutoff = _subtract_months(today, 6)
+    recent_date = today - timedelta(days=20)
+    old_date_1 = cutoff - timedelta(days=5)
+    old_date_2 = cutoff - timedelta(days=60)
+    old_created_dt = timezone.now() - timedelta(days=240)
+
+    # Linked accounts in Club A
+    member_1_acc = Account.objects.create_user(email="m1@test.com", password="StrongPassword123!")
+    ClubMembership.objects.create(
+        club=club_a,
+        account=member_1_acc,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    member_2_acc = Account.objects.create_user(email="m2@test.com", password="StrongPassword123!")
+    ClubMembership.objects.create(
+        club=club_a,
+        account=member_2_acc,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    admin_acc = Account.objects.create_user(email="admin@test.com", password="StrongPassword123!")
+    ClubMembership.objects.create(
+        club=club_a,
+        account=admin_acc,
+        role=ClubMembership.Role.ADMIN,
+        status=ClubMembership.Status.APPROVED,
+    )
+
+    # Active & grace-period players (should NOT be flagged inactive)
+    active_recent = Player.objects.create(club=club_a, name="Active Recent")
+    active_boundary = Player.objects.create(club=club_a, name="Active Boundary")
+    new_never_attended = Player.objects.create(club=club_a, name="New Never Attended")
+
+    # Inactive players
+    old_unlinked = Player.objects.create(club=club_a, name="Old Unlinked")
+    old_member = Player.objects.create(
+        club=club_a, name="Old Member", account=member_1_acc, verified=True
+    )
+    old_never_attended = Player.objects.create(
+        club=club_a, name="Old Never Attended", account=member_2_acc, verified=True
+    )
+    Player.objects.filter(id=old_never_attended.id).update(created_at=old_created_dt)
+
+    old_admin = Player.objects.create(
+        club=club_a, name="Old Admin", account=admin_acc, verified=True
+    )
+    old_owner = Player.objects.create(
+        club=club_a, name="Old Owner", account=owner_a, verified=True
+    )
+
+    # Sessions & attendance
+    s_recent = Session.objects.create(club=club_a, date=recent_date, active=False)
+    s_boundary = Session.objects.create(club=club_a, date=cutoff, active=False)
+    s_old_1 = Session.objects.create(club=club_a, date=old_date_1, active=False)
+    s_old_2 = Session.objects.create(club=club_a, date=old_date_2, active=False)
+
+    PlayerSession.objects.create(session=s_recent, player=active_recent, games_played=2)
+    PlayerSession.objects.create(session=s_boundary, player=active_boundary, games_played=1)
+    PlayerSession.objects.create(session=s_old_1, player=old_unlinked, games_played=3)
+    PlayerSession.objects.create(session=s_old_1, player=old_member, games_played=2)
+    PlayerSession.objects.create(session=s_old_2, player=old_admin, games_played=1)
+    PlayerSession.objects.create(session=s_old_2, player=old_owner, games_played=1)
+
+    # Inactive player in Club B to verify tenant isolation
+    club_b_old = Player.objects.create(club=club_b, name="Club B Old")
+    Player.objects.filter(id=club_b_old.id).update(created_at=old_created_dt)
+
+    client.force_login(owner_a)
+
+    # 1. Preview inactive players
+    preview_resp = client.get("/api/tracker/clubs/club-a/players/inactive?months=6")
+    assert preview_resp.status_code == 200
+    preview = preview_resp.json()
+    assert preview["months"] == 6
+    assert preview["cutoff_date"] == cutoff.isoformat()
+
+    by_name = {row["name"]: row for row in preview["players"]}
+    assert set(by_name.keys()) == {
+        "Old Unlinked",
+        "Old Member",
+        "Old Never Attended",
+        "Old Admin",
+        "Old Owner",
+    }
+    assert by_name["Old Unlinked"]["last_attended"] == old_date_1.isoformat()
+    assert by_name["Old Unlinked"]["will_remove_membership"] is False
+
+    assert by_name["Old Member"]["last_attended"] == old_date_1.isoformat()
+    assert by_name["Old Member"]["linked_account_email"] == "m1@test.com"
+    assert by_name["Old Member"]["membership_role"] == "member"
+    assert by_name["Old Member"]["will_remove_membership"] is True
+
+    assert by_name["Old Never Attended"]["last_attended"] is None
+    assert by_name["Old Never Attended"]["will_remove_membership"] is True
+
+    assert by_name["Old Admin"]["membership_role"] == "admin"
+    assert by_name["Old Admin"]["will_remove_membership"] is False
+
+    assert by_name["Old Owner"]["membership_role"] == "owner"
+    assert by_name["Old Owner"]["will_remove_membership"] is False
+
+    # 2. Remove selected subset (also pass an active player id to confirm it is ignored)
+    rm_subset = post_json(
+        client,
+        "/api/tracker/clubs/club-a/players/remove-inactive",
+        {
+            "months": 6,
+            "player_ids": [
+                old_member.id,
+                old_never_attended.id,
+                old_admin.id,
+                active_recent.id,
+            ],
+        },
+    )
+    assert rm_subset.status_code == 200
+    subset_body = rm_subset.json()
+    assert subset_body["removed_players"] == 3
+    assert subset_body["removed_memberships"] == 2
+    assert set(subset_body["removed_player_names"]) == {
+        "Old Member",
+        "Old Never Attended",
+        "Old Admin",
+    }
+
+    # Active & unselected players still exist
+    assert Player.objects.filter(id=active_recent.id).exists()
+    assert Player.objects.filter(id=active_boundary.id).exists()
+    assert Player.objects.filter(id=new_never_attended.id).exists()
+    assert Player.objects.filter(id=old_unlinked.id).exists()
+    assert Player.objects.filter(id=old_owner.id).exists()
+
+    # Member memberships deleted; admin membership kept
+    assert not ClubMembership.objects.filter(club=club_a, account=member_1_acc).exists()
+    assert not ClubMembership.objects.filter(club=club_a, account=member_2_acc).exists()
+    assert ClubMembership.objects.filter(club=club_a, account=admin_acc).exists()
+
+    # 3. Remove all remaining inactive players (omitting player_ids)
+    rm_all = post_json(client, "/api/tracker/clubs/club-a/players/remove-inactive", {"months": 6})
+    assert rm_all.status_code == 200
+    all_body = rm_all.json()
+    assert all_body["removed_players"] == 2
+    assert all_body["removed_memberships"] == 0
+    assert set(all_body["removed_player_names"]) == {"Old Unlinked", "Old Owner"}
+
+    # Owner membership is preserved and Club B player is untouched
+    assert ClubMembership.objects.filter(club=club_a, account=owner_a).exists()
+    assert Player.objects.filter(id=club_b_old.id).exists()
+
+    # Preview is now empty
+    after_preview = client.get("/api/tracker/clubs/club-a/players/inactive?months=6").json()
+    assert after_preview["players"] == []
+
+    # Validation checks
+    assert client.get("/api/tracker/clubs/club-a/players/inactive?months=0").status_code == 400
+    assert (
+        post_json(
+            client,
+            "/api/tracker/clubs/club-a/players/remove-inactive",
+            {"months": 6, "player_ids": []},
+        ).status_code
+        == 400
+    )
+
+    # Tenant isolation
+    client.force_login(owner_b)
+    assert client.get("/api/tracker/clubs/club-a/players/inactive").status_code == 403
+    assert (
+        post_json(client, "/api/tracker/clubs/club-a/players/remove-inactive", {}).status_code
+        == 403
+    )
+
+
