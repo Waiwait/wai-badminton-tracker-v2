@@ -38,6 +38,7 @@ from .schemas import (
     FinishMatchIn,
     FinishMatchOut,
     GenerateQueueOut,
+    InactivePlayersPreviewOut,
     PairCreateIn,
     PairOut,
     PausePlayerIn,
@@ -49,6 +50,10 @@ from .schemas import (
     PlayerOut,
     PlayerUpdateIn,
     RegenerateQueueOut,
+    RemoveInactivePlayersIn,
+    RemoveInactivePlayersOut,
+    ResetSigmaIn,
+    ResetSigmaOut,
     SessionCreateIn,
     SessionOut,
     SessionPlayerOut,
@@ -68,8 +73,11 @@ from .services import (
     finish_match_service,
     generate_queue_candidates,
     get_club_today,
+    preview_inactive_players,
     regenerate_queue_candidate,
+    remove_inactive_players,
     remove_player_from_session_service,
+    reset_club_players_sigma,
     serialize_session,
     signup_for_session_service,
     start_upcoming_match_on_court,
@@ -324,6 +332,43 @@ def import_club_players(request, slug: str, payload: PlayerBulkImportIn):
         errors=errors,
         players=[_serialize_player(p) for p in affected],
     )
+
+
+@router.post("/clubs/{slug}/players/reset-sigma", auth=django_auth, response=ResetSigmaOut)
+def reset_club_sigma(
+    request,
+    slug: str,
+    payload: ResetSigmaIn | None = None,
+):
+    club, _ = require_club_admin(request.user, slug)
+    target_sigma = payload.sigma if payload is not None else Decimal("4.00")
+    return reset_club_players_sigma(club, sigma=target_sigma)
+
+
+@router.get(
+    "/clubs/{slug}/players/inactive",
+    auth=django_auth,
+    response=InactivePlayersPreviewOut,
+)
+def list_inactive_club_players(request, slug: str, months: int = 6):
+    club, _ = require_club_admin(request.user, slug)
+    return preview_inactive_players(club, months=months)
+
+
+@router.post(
+    "/clubs/{slug}/players/remove-inactive",
+    auth=django_auth,
+    response=RemoveInactivePlayersOut,
+)
+def remove_inactive_club_players(
+    request,
+    slug: str,
+    payload: RemoveInactivePlayersIn | None = None,
+):
+    club, _ = require_club_admin(request.user, slug)
+    months = payload.months if payload is not None else 6
+    player_ids = payload.player_ids if payload is not None else None
+    return remove_inactive_players(club, months=months, player_ids=player_ids)
 
 
 @router.patch("/clubs/{slug}/players/{player_id}", auth=django_auth, response=PlayerOut)

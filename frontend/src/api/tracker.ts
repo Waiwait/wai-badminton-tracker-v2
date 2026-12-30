@@ -5,11 +5,14 @@ import type {
   FinishMatchResult,
   Gender,
   GenerateQueueResult,
+  InactivePlayersPreview,
   PaymentReport,
   Player,
   PlayerBulkImportResult,
   PlayerImportItem,
   RegenerateQueueResult,
+  RemoveInactivePlayersResult,
+  ResetSigmaResult,
   SessionInfo,
   SessionPair,
   SessionPlayer,
@@ -75,6 +78,36 @@ export function importClubPlayers(
   return apiPost<PlayerBulkImportResult>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/players/import`,
     payload
+  );
+}
+
+export function resetClubPlayersSigma(
+  slug: string,
+  sigma = "4.00"
+): Promise<ResetSigmaResult> {
+  return apiPost<ResetSigmaResult>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/players/reset-sigma`,
+    { sigma }
+  );
+}
+
+export function previewInactiveClubPlayers(
+  slug: string,
+  months = 6
+): Promise<InactivePlayersPreview> {
+  const search = new URLSearchParams({ months: String(months) });
+  return apiFetch<InactivePlayersPreview>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/players/inactive?${search.toString()}`
+  );
+}
+
+export function removeInactiveClubPlayers(
+  slug: string,
+  payload?: { months?: number; player_ids?: number[] }
+): Promise<RemoveInactivePlayersResult> {
+  return apiPost<RemoveInactivePlayersResult>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/players/remove-inactive`,
+    payload ?? { months: 6 }
   );
 }
 

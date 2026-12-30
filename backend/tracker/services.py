@@ -1,15 +1,16 @@
+import calendar
 from collections import defaultdict
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Max
 from django.utils import timezone
 from ninja.errors import HttpError
 
-from accounts.models import Account, Club
+from accounts.models import Account, Club, ClubMembership
 from engine import (
     MatchmakingWeights,
     PlayerCandidate,
@@ -36,6 +37,8 @@ from .schemas import (
     CourtOut,
     FinishMatchOut,
     GenerateQueueOut,
+    InactivePlayerOut,
+    InactivePlayersPreviewOut,
     MatchHistoryItemOut,
     PairOut,
     PaymentCellOut,
@@ -45,6 +48,8 @@ from .schemas import (
     PlayerBriefOut,
     PlayerSummaryRowOut,
     RegenerateQueueOut,
+    RemoveInactivePlayersOut,
+    ResetSigmaOut,
     SessionOut,
     SessionPlayerOut,
     SessionSignedUpPlayerOut,
@@ -1059,3 +1064,161 @@ def build_payment_report(
         ],
         players=player_rows,
     )
+
+
+def _subtract_months(ref: date, months: int) -> date:
+    total_months = ref.year * 12 + (ref.month - 1) - months
+    year, month_zero = divmod(total_months, 12)
+    month = month_zero + 1
+    day = min(ref.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def reset_club_players_sigma(
+    club: Club,
+    sigma: Decimal = Decimal("4.00"),
+) -> ResetSigmaOut:
+    if not sigma.is_finite():
+        raise HttpError(400, "Invalid sigma value.")
+    target_sigma = sigma.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if target_sigma <= 0 or target_sigma >= Decimal(10000):
+        raise HttpError(400, "sigma must be greater than 0 and less than 10000.")
+
+    with transaction.atomic():
+        qs = Player.objects.filter(club=club)
+        total_players = qs.count()
+        updated_count = qs.exclude(sigma=target_sigma).update(sigma=target_sigma)
+
+    return ResetSigmaOut(
+        updated_count=updated_count,
+        total_players=total_players,
+        sigma=target_sigma,
+    )
+
+
+def _get_inactive_player_records(
+    club: Club,
+    months: int = 6,
+) -> tuple[date, list[Player], dict[int, ClubMembership]]:
+    if months < 1 or months > 120:
+        raise HttpError(400, "months must be between 1 and 120.")
+
+    today = timezone.localdate()
+    cutoff_date = _subtract_months(today, months)
+
+    in_active_match_ids = set(
+        MatchParticipant.objects.filter(
+            match_team__match__court__session__club=club,
+            match_team__match__finished=False,
+        ).values_list("player_id", flat=True)
+    )
+
+    players_qs = (
+        Player.objects.filter(club=club)
+        .select_related("account")
+        .annotate(last_attended=Max("player_sessions__session__date"))
+        .order_by("name")
+    )
+
+    inactive_players: list[Player] = []
+    for player in players_qs:
+        if player.id in in_active_match_ids:
+            continue
+        last_attended: date | None = getattr(player, "last_attended", None)
+        if last_attended is not None:
+            if last_attended < cutoff_date:
+                inactive_players.append(player)
+        else:
+            created_date = (
+                timezone.localtime(player.created_at).date()
+                if timezone.is_aware(player.created_at)
+                else player.created_at.date()
+            )
+            if created_date < cutoff_date:
+                inactive_players.append(player)
+
+    account_ids = {p.account_id for p in inactive_players if p.account_id is not None}
+    memberships_by_account: dict[int, ClubMembership] = {}
+    if account_ids:
+        memberships_by_account = {
+            m.account_id: m
+            for m in ClubMembership.objects.filter(club=club, account_id__in=account_ids)
+        }
+
+    return cutoff_date, inactive_players, memberships_by_account
+
+
+def preview_inactive_players(club: Club, months: int = 6) -> InactivePlayersPreviewOut:
+    cutoff_date, inactive_players, memberships_by_account = _get_inactive_player_records(
+        club, months=months
+    )
+
+    out_rows: list[InactivePlayerOut] = []
+    for player in inactive_players:
+        membership = memberships_by_account.get(player.account_id) if player.account_id else None
+        will_remove_membership = bool(
+            membership is not None and membership.role == ClubMembership.Role.MEMBER
+        )
+        out_rows.append(
+            InactivePlayerOut(
+                id=player.id,
+                name=player.name,
+                gender=player.gender,  # type: ignore[arg-type]
+                mu=player.mu,
+                sigma=player.sigma,
+                last_attended=getattr(player, "last_attended", None),
+                created_at=player.created_at,
+                linked_account_email=player.account.email if player.account else None,
+                membership_role=membership.role if membership else None,  # type: ignore[arg-type]
+                will_remove_membership=will_remove_membership,
+            )
+        )
+
+    return InactivePlayersPreviewOut(
+        months=months,
+        cutoff_date=cutoff_date,
+        players=out_rows,
+    )
+
+
+def remove_inactive_players(
+    club: Club,
+    months: int = 6,
+    player_ids: list[int] | None = None,
+) -> RemoveInactivePlayersOut:
+    if player_ids is not None and len(player_ids) == 0:
+        raise HttpError(400, "Select at least one inactive player to remove.")
+
+    with transaction.atomic():
+        cutoff_date, eligible_players, _ = _get_inactive_player_records(club, months=months)
+
+        if player_ids is not None:
+            requested_ids = set(player_ids)
+            targets = [p for p in eligible_players if p.id in requested_ids]
+        else:
+            targets = eligible_players
+
+        target_ids = [p.id for p in targets]
+        target_names = [p.name for p in targets]
+        linked_account_ids = {p.account_id for p in targets if p.account_id is not None}
+
+        if target_ids:
+            Player.objects.filter(club=club, id__in=target_ids).delete()
+
+        removed_memberships = 0
+        if linked_account_ids:
+            _, deleted_map = ClubMembership.objects.filter(
+                club=club,
+                account_id__in=linked_account_ids,
+                role=ClubMembership.Role.MEMBER,
+            ).delete()
+            removed_memberships = deleted_map.get(ClubMembership._meta.label, 0)
+
+    return RemoveInactivePlayersOut(
+        months=months,
+        cutoff_date=cutoff_date,
+        removed_players=len(target_ids),
+        removed_memberships=removed_memberships,
+        removed_player_names=target_names,
+    )
+
