@@ -141,15 +141,17 @@ export function SettingsPage() {
   }
 
   if (isLoading || !form) {
-    return <div className="p-6 text-sm text-slate-400">Loading settings...</div>;
+    return (
+      <div className="p-6 text-sm text-slate-400 dark:text-slate-500">Loading settings...</div>
+    );
   }
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Club Settings</h1>
-          <p className="text-sm text-slate-500">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Club Settings</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             Configure your club details and tune matchmaking weights.
           </p>
         </div>
@@ -161,8 +163,8 @@ export function SettingsPage() {
       </div>
 
       {/* General Details */}
-      <section className="rounded-2xl bg-white border border-slate-200/90 shadow-2xs p-5 sm:p-6 space-y-5">
-        <h2 className="text-base font-semibold text-slate-900">General</h2>
+      <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-5">
+        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">General</h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Input
@@ -174,9 +176,11 @@ export function SettingsPage() {
           />
 
           <div className="space-y-1.5">
-            <label className="block text-sm font-medium text-slate-700">Club join code</label>
+            <label className="block text-sm font-medium text-slate-700 dark:text-slate-200">
+              Club join code
+            </label>
             <div className="flex items-center gap-2">
-              <div className="flex-1 h-10 rounded-xl border border-slate-200 bg-slate-50 px-3.5 flex items-center text-sm font-mono text-slate-600">
+              <div className="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 px-3.5 flex items-center text-sm font-mono text-slate-600 dark:text-slate-300">
                 {slug}
               </div>
               <Button
@@ -191,7 +195,7 @@ export function SettingsPage() {
                 Copy
               </Button>
             </div>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               Share this code with members so they can request to join your club.
             </p>
           </div>
@@ -219,15 +223,17 @@ export function SettingsPage() {
       </section>
 
       {/* Matchmaking Weights */}
-      <section className="rounded-2xl bg-white border border-slate-200/90 shadow-2xs p-5 sm:p-6 space-y-5">
+      <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-start gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
               <SlidersHorizontal className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Matchmaking weights</h2>
-              <p className="text-xs text-slate-500">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Matchmaking weights
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 Higher weights give a factor more influence when generating upcoming matches.
               </p>
             </div>
@@ -251,12 +257,18 @@ export function SettingsPage() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 pt-1">
           {WEIGHT_FIELDS.map(({ key, label, description }) => (
-            <div key={key} className="space-y-2 rounded-xl bg-slate-50/70 border border-slate-100 p-4">
+            <div
+              key={key}
+              className="space-y-2 rounded-xl bg-slate-50/70 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 p-4"
+            >
               <div className="flex items-center justify-between gap-2">
-                <label htmlFor={key} className="text-sm font-medium text-slate-800">
+                <label
+                  htmlFor={key}
+                  className="text-sm font-medium text-slate-800 dark:text-slate-200"
+                >
                   {label}
                 </label>
-                <span className="text-sm font-semibold text-brand-800 tabular-nums">
+                <span className="text-sm font-semibold text-brand-800 dark:text-brand-300 tabular-nums">
                   {form[key]}
                 </span>
               </div>
@@ -267,9 +279,9 @@ export function SettingsPage() {
                 max={40}
                 value={form[key]}
                 onChange={(e) => setForm({ ...form, [key]: Number(e.target.value) })}
-                className="w-full accent-brand-700 cursor-pointer"
+                className="w-full accent-brand-700 dark:accent-brand-400 cursor-pointer"
               />
-              <p className="text-xs text-slate-500">{description}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">{description}</p>
             </div>
           ))}
         </div>

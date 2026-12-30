@@ -29,6 +29,7 @@ import {
 import type { Court, UpcomingMatch } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils";
 import { AddSessionPlayersModal } from "./AddSessionPlayersModal";
@@ -159,7 +160,7 @@ export function LiveSessionPage() {
   if (isLoading) {
     return (
       <main className="min-h-screen flex items-center justify-center bg-canvas">
-        <div className="h-7 w-7 animate-spin rounded-full border-2 border-brand-700 border-t-transparent" />
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-brand-700 dark:border-brand-400 border-t-transparent" />
       </main>
     );
   }
@@ -167,9 +168,11 @@ export function LiveSessionPage() {
   if (isError || !state) {
     return (
       <main className="min-h-screen flex items-center justify-center p-6 bg-canvas">
-        <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 p-6 text-center space-y-4">
-          <h1 className="text-lg font-bold text-slate-900">Session not found</h1>
-          <p className="text-sm text-slate-500">
+        <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 text-center space-y-4">
+          <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+            Session not found
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             This session link may be invalid or no longer available.
           </p>
           <Link to="/">
@@ -212,34 +215,36 @@ export function LiveSessionPage() {
   return (
     <div className="min-h-screen bg-canvas pb-20 lg:pb-10">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-surface/95 backdrop-blur">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             {isAdmin && (
               <Link
                 to={`/c/${session.club_slug}/sessions`}
                 aria-label="Back to club console"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100"
               >
                 <ArrowLeft className="h-4 w-4" />
               </Link>
             )}
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
+                <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
                   {session.club_name}
                 </h1>
                 <Badge tone={session.active ? "brand" : "neutral"}>
                   {session.active ? "Live" : "Ended"}
                 </Badge>
               </div>
-              <p className="text-xs text-slate-500 truncate">
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {session.venue} · {session.date}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <ThemeToggle />
+
             <Button
               variant="ghost"
               size="sm"
@@ -247,7 +252,12 @@ export function LiveSessionPage() {
               aria-label="Refresh board"
               title="Refresh board"
             >
-              <RefreshCw className={cn("h-4 w-4", isFetching && "animate-spin text-brand-600")} />
+              <RefreshCw
+                className={cn(
+                  "h-4 w-4",
+                  isFetching && "animate-spin text-brand-600 dark:text-brand-400"
+                )}
+              />
             </Button>
 
             <Button variant="secondary" size="sm" onClick={copyLink}>
@@ -267,7 +277,7 @@ export function LiveSessionPage() {
 
       <main className="mx-auto max-w-7xl px-4 sm:px-6 py-6 space-y-6">
         {!session.active && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-100 border border-slate-200 px-4 py-3 text-sm text-slate-700">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 px-4 py-3 text-sm text-slate-700 dark:text-slate-200">
             <span>This session has ended.</span>
             <Link to={`/s/${session.uuid}/summary`}>
               <Button size="sm">
@@ -287,10 +297,10 @@ export function LiveSessionPage() {
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
+                    <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       Courts
                     </h2>
-                    <span className="text-xs text-slate-400 tabular-nums">
+                    <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
                       {state.courts.filter((c) => c.active).length} active
                     </span>
                   </div>
@@ -309,8 +319,10 @@ export function LiveSessionPage() {
                 </div>
 
                 {state.courts.length === 0 ? (
-                  <div className="rounded-2xl bg-white border border-dashed border-slate-300 p-8 text-center space-y-3">
-                    <p className="text-sm text-slate-600">No courts opened yet.</p>
+                  <div className="rounded-2xl bg-white dark:bg-surface border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-3">
+                    <p className="text-sm text-slate-600 dark:text-slate-400">
+                      No courts opened yet.
+                    </p>
                     {isAdmin && (
                       <Button size="sm" onClick={() => addCourtMutation.mutate()}>
                         <Plus className="h-4 w-4" />
@@ -346,10 +358,10 @@ export function LiveSessionPage() {
               {/* Upcoming Queue Section */}
               <section className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
+                  <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     Upcoming queue
                   </h2>
-                  <span className="text-xs text-slate-400 tabular-nums">
+                  <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
                     {state.waiting_players.length} waiting
                   </span>
                 </div>
@@ -362,14 +374,14 @@ export function LiveSessionPage() {
                     return (
                       <div
                         key={slot}
-                        className="rounded-2xl bg-white border border-slate-200/90 shadow-2xs p-4 flex flex-col justify-between gap-4"
+                        className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-4 flex flex-col justify-between gap-4"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-display text-sm font-bold text-slate-900">
+                          <span className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
                             Up Next {slot + 1}
                           </span>
                           {upcoming && isAdmin && (
-                            <span className="text-xs font-mono text-slate-400 tabular-nums">
+                            <span className="text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums">
                               Score {upcoming.value}
                             </span>
                           )}
@@ -377,7 +389,7 @@ export function LiveSessionPage() {
 
                         {upcoming ? (
                           <>
-                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl bg-slate-50 border border-slate-100 p-3">
+                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl bg-slate-50 dark:bg-slate-900/75 border border-slate-100 dark:border-slate-800 p-3">
                               <div className="space-y-1.5 min-w-0">
                                 {upcoming.team1.map((p) => (
                                   <PlayerChip
@@ -390,7 +402,7 @@ export function LiveSessionPage() {
                                   />
                                 ))}
                               </div>
-                              <span className="text-[10px] font-semibold uppercase text-slate-400">
+                              <span className="text-[10px] font-semibold uppercase text-slate-400 dark:text-slate-500">
                                 vs
                               </span>
                               <div className="space-y-1.5 min-w-0">
@@ -427,7 +439,7 @@ export function LiveSessionPage() {
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  className="text-slate-500 hover:text-rose-600"
+                                  className="text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400"
                                   loading={
                                     clearQueueMutation.isPending &&
                                     clearQueueMutation.variables === slot
@@ -441,8 +453,8 @@ export function LiveSessionPage() {
                             )}
                           </>
                         ) : (
-                          <div className="flex flex-col items-center justify-center rounded-xl bg-slate-50/70 border border-dashed border-slate-200 py-5 px-3 text-center space-y-2.5">
-                            <p className="text-xs text-slate-500">
+                          <div className="flex flex-col items-center justify-center rounded-xl bg-slate-50/70 dark:bg-slate-900/50 border border-dashed border-slate-200 dark:border-slate-800 py-5 px-3 text-center space-y-2.5">
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
                               {isAdmin
                                 ? state.waiting_players.length >= 4
                                   ? "Ready to match 4 waiting players"
@@ -475,20 +487,20 @@ export function LiveSessionPage() {
             {/* Match History (visible on desktop or mobile 'history' tab) */}
             <section className={cn("space-y-3", !showHistorySection && "hidden lg:block")}>
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   Match history
                 </h2>
-                <span className="text-xs text-slate-400 tabular-nums">
+                <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
                   {state.history.length} played
                 </span>
               </div>
 
               {state.history.length === 0 ? (
-                <div className="rounded-2xl bg-white border border-slate-200/80 p-6 text-center text-sm text-slate-500">
+                <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/80 dark:border-slate-800 p-6 text-center text-sm text-slate-500 dark:text-slate-400">
                   Finished matches will appear here.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
                   {state.history.map((item) => (
                     <div
                       key={item.id}
@@ -502,24 +514,24 @@ export function LiveSessionPage() {
                         {item.cancelled && <Badge tone="amber">Cancelled</Badge>}
                       </div>
 
-                      <div className="flex-1 flex flex-wrap items-center justify-between sm:justify-center gap-x-3 gap-y-1">
+                      <div className="flex-1 flex flex-wrap items-center justify-between sm:justify-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
                         <span
                           className={cn(
                             "flex items-center gap-1.5",
-                            item.winner_team === 1 && "font-semibold"
+                            item.winner_team === 1 && "font-semibold text-slate-900 dark:text-slate-100"
                           )}
                         >
                           {item.team1.map((p) => p.name).join(" & ")}
                         </span>
 
-                        <span className="rounded-lg bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                        <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
                           {item.team1_score} – {item.team2_score}
                         </span>
 
                         <span
                           className={cn(
                             "flex items-center gap-1.5",
-                            item.winner_team === 2 && "font-semibold"
+                            item.winner_team === 2 && "font-semibold text-slate-900 dark:text-slate-100"
                           )}
                         >
                           {item.team2.map((p) => p.name).join(" & ")}
@@ -562,18 +574,20 @@ export function LiveSessionPage() {
 
           {/* Non-admin waiting list on mobile 'players' tab */}
           {!isAdmin && mobileTab === "players" && (
-            <section className="lg:hidden rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
-              <h2 className="text-sm font-semibold text-slate-900">
+            <section className="lg:hidden rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Waiting players ({state.waiting_players.length})
               </h2>
               {state.waiting_players.length === 0 ? (
-                <p className="text-xs text-slate-500">No players waiting right now.</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No players waiting right now.
+                </p>
               ) : (
                 <div className="flex flex-wrap gap-2">
                   {state.waiting_players.map((p) => (
                     <span
                       key={p.player_session_id}
-                      className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-1.5"
+                      className="rounded-xl bg-slate-50 dark:bg-slate-900/75 border border-slate-100 dark:border-slate-800 px-3 py-1.5"
                     >
                       <PlayerChip name={p.name} gender={p.gender} compact />
                     </span>
@@ -589,7 +603,7 @@ export function LiveSessionPage() {
       <nav
         aria-label="Live board navigation"
         className={cn(
-          "lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur grid",
+          "lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-surface/95 backdrop-blur grid",
           isAdmin ? "grid-cols-4" : "grid-cols-3"
         )}
       >
@@ -598,7 +612,9 @@ export function LiveSessionPage() {
           onClick={() => setMobileTab("courts")}
           className={cn(
             "flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer",
-            mobileTab === "courts" ? "text-brand-700" : "text-slate-500"
+            mobileTab === "courts"
+              ? "text-brand-700 dark:text-brand-400"
+              : "text-slate-500 dark:text-slate-400"
           )}
         >
           <LayoutGrid className="h-5 w-5" />
@@ -613,7 +629,9 @@ export function LiveSessionPage() {
           }}
           className={cn(
             "flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer",
-            mobileTab === "players" ? "text-brand-700" : "text-slate-500"
+            mobileTab === "players"
+              ? "text-brand-700 dark:text-brand-400"
+              : "text-slate-500 dark:text-slate-400"
           )}
         >
           <Users className="h-5 w-5" />
@@ -629,7 +647,9 @@ export function LiveSessionPage() {
             }}
             className={cn(
               "flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer",
-              mobileTab === "tools" ? "text-brand-700" : "text-slate-500"
+              mobileTab === "tools"
+                ? "text-brand-700 dark:text-brand-400"
+                : "text-slate-500 dark:text-slate-400"
             )}
           >
             <Sliders className="h-5 w-5" />
@@ -642,7 +662,9 @@ export function LiveSessionPage() {
           onClick={() => setMobileTab("history")}
           className={cn(
             "flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer",
-            mobileTab === "history" ? "text-brand-700" : "text-slate-500"
+            mobileTab === "history"
+              ? "text-brand-700 dark:text-brand-400"
+              : "text-slate-500 dark:text-slate-400"
           )}
         >
           <History className="h-5 w-5" />

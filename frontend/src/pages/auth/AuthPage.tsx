@@ -5,6 +5,7 @@ import { login, signup } from "@/api/accounts";
 import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useAuth } from "@/context/AuthContext";
 
 interface AuthPageProps {
@@ -13,7 +14,7 @@ interface AuthPageProps {
 
 export function BrandMark() {
   return (
-    <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-brand-700 text-white shadow-xs">
+    <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-brand-700 dark:bg-brand-600 text-white shadow-xs">
       <svg
         viewBox="0 0 24 24"
         fill="none"
@@ -79,17 +80,21 @@ export function AuthPage({ mode }: AuthPageProps) {
   }
 
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-canvas">
+    <main className="relative min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-canvas">
+      <div className="absolute top-4 right-4">
+        <ThemeToggle />
+      </div>
+
       <div className="w-full max-w-sm space-y-6">
         <div className="text-center space-y-3">
           <div className="flex justify-center">
             <BrandMark />
           </div>
           <div className="space-y-1">
-            <h1 className="text-2xl font-bold text-slate-900">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
               {isSignup ? "Create your account" : "Welcome back"}
             </h1>
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-slate-500 dark:text-slate-400">
               {isSignup
                 ? "Set up your badminton club or join an existing one."
                 : "Sign in to manage your club sessions and courts."}
@@ -97,7 +102,7 @@ export function AuthPage({ mode }: AuthPageProps) {
           </div>
         </div>
 
-        <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs p-6">
+        <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-xs p-6">
           <form onSubmit={handleSubmit} className="space-y-4">
             {isSignup && (
               <Input
@@ -136,7 +141,7 @@ export function AuthPage({ mode }: AuthPageProps) {
             {error && (
               <div
                 role="alert"
-                className="rounded-xl bg-rose-50 border border-rose-200/80 px-3.5 py-2.5 text-xs text-rose-700"
+                className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
               >
                 {error}
               </div>
@@ -148,18 +153,24 @@ export function AuthPage({ mode }: AuthPageProps) {
           </form>
         </div>
 
-        <p className="text-center text-sm text-slate-500">
+        <p className="text-center text-sm text-slate-500 dark:text-slate-400">
           {isSignup ? (
             <>
               Already have an account?{" "}
-              <Link to="/login" className="font-medium text-brand-700 hover:text-brand-800">
+              <Link
+                to="/login"
+                className="font-medium text-brand-700 hover:text-brand-800 dark:text-brand-400 dark:hover:text-brand-300"
+              >
                 Sign in
               </Link>
             </>
           ) : (
             <>
               New to Wai Badminton Tracker?{" "}
-              <Link to="/signup" className="font-medium text-brand-700 hover:text-brand-800">
+              <Link
+                to="/signup"
+                className="font-medium text-brand-700 hover:text-brand-800 dark:text-brand-400 dark:hover:text-brand-300"
+              >
                 Create an account
               </Link>
             </>
