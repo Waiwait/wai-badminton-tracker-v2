@@ -7,6 +7,7 @@ import { ApiError } from "@/api/client";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
 import { BrandMark } from "./AuthPage";
@@ -74,45 +75,48 @@ export function OnboardingPage() {
 
   return (
     <div className="min-h-screen bg-canvas">
-      <header className="border-b border-slate-200/80 bg-white">
+      <header className="border-b border-slate-200/80 dark:border-slate-800 bg-white dark:bg-surface">
         <div className="mx-auto flex h-16 max-w-4xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-3">
             <BrandMark />
             <div>
-              <span className="font-display text-sm font-bold text-slate-900 block leading-tight">
+              <span className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 block leading-tight">
                 Wai Badminton Tracker
               </span>
-              <span className="text-xs text-slate-500">{user?.email}</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">{user?.email}</span>
             </div>
           </div>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={async () => {
-              await logout();
-              navigate("/login", { replace: true });
-            }}
-          >
-            <LogOut className="h-4 w-4" />
-            Sign out
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <ThemeToggle />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={async () => {
+                await logout();
+                navigate("/login", { replace: true });
+              }}
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out
+            </Button>
+          </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-10 space-y-8">
         <div className="space-y-1">
-          <h1 className="text-2xl font-bold text-slate-900">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
             Your clubs
           </h1>
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             Open an existing club console, create a new club, or request to join one.
           </p>
         </div>
 
         {memberships.length > 0 && (
           <section className="space-y-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Memberships
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -123,11 +127,11 @@ export function OnboardingPage() {
                 return (
                   <div
                     key={m.id}
-                    className="flex items-center justify-between gap-4 rounded-2xl bg-white border border-slate-200/90 p-4 shadow-2xs"
+                    className="flex items-center justify-between gap-4 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 shadow-2xs"
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold text-slate-900 truncate">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {m.club.name}
                         </span>
                         {m.status === "approved" ? (
@@ -141,7 +145,7 @@ export function OnboardingPage() {
                           <Badge tone="rose">Declined</Badge>
                         )}
                       </div>
-                      <p className="text-xs text-slate-500 truncate">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                         /c/{m.club.slug}
                         {m.linked_player ? ` · Linked as ${m.linked_player.name}` : ""}
                       </p>
@@ -163,14 +167,16 @@ export function OnboardingPage() {
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <section className="rounded-2xl bg-white border border-slate-200/90 p-6 shadow-xs space-y-5">
+          <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs space-y-5">
             <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
                 <Building2 className="h-5 w-5" />
               </div>
               <div className="space-y-0.5">
-                <h2 className="text-base font-semibold text-slate-900">Create a new club</h2>
-                <p className="text-xs text-slate-500">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Create a new club
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Become the club owner and start running automated court sessions right away.
                 </p>
               </div>
@@ -217,15 +223,17 @@ export function OnboardingPage() {
             </form>
           </section>
 
-          <section className="rounded-2xl bg-white border border-slate-200/90 p-6 shadow-xs flex flex-col justify-between space-y-5">
+          <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs flex flex-col justify-between space-y-5">
             <div className="space-y-5">
               <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                   <UserPlus className="h-5 w-5" />
                 </div>
                 <div className="space-y-0.5">
-                  <h2 className="text-base font-semibold text-slate-900">Join an existing club</h2>
-                  <p className="text-xs text-slate-500">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Join an existing club
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
                     Ask your club organizer for their club code. Once approved, they can link your
                     player profile.
                   </p>
@@ -248,7 +256,7 @@ export function OnboardingPage() {
               </form>
             </div>
 
-            <div className="rounded-xl bg-slate-50 border border-slate-100 p-3.5 text-xs text-slate-500">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 p-3.5 text-xs text-slate-500 dark:text-slate-400">
               Tip: Players do not need an account to view a live session board — organizers can
               share a direct session link anytime.
             </div>

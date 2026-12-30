@@ -1,13 +1,27 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#090e14" />
     <meta
       name="description"
       content="Modern badminton club session manager, court tracker, and fair matchmaking platform."
     />
     <title>Wai Badminton Tracker</title>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("wai-theme");
+          var isLight = stored === "light";
+          document.documentElement.classList.toggle("dark", !isLight);
+          document.documentElement.style.colorScheme = isLight ? "light" : "dark";
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", isLight ? "#f7f9f8" : "#090e14");
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -15,7 +29,7 @@
       rel="stylesheet"
     />
   </head>
-  <body class="bg-canvas text-ink antialiased selection:bg-brand-100 selection:text-brand-900">
+  <body class="bg-canvas text-ink antialiased selection:bg-brand-100 selection:text-brand-900 dark:selection:bg-brand-500/30 dark:selection:text-brand-100">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

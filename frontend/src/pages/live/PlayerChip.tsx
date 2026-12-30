@@ -25,9 +25,11 @@ export function PlayerChip({ name, gender, mu, compact = false, className }: Pla
           gender === "F" ? "bg-rose-400" : "bg-sky-400"
         )}
       />
-      <span className="font-medium text-slate-900 truncate">{name}</span>
+      <span className="font-medium text-slate-900 dark:text-slate-100 truncate">{name}</span>
       {mu !== null && mu !== undefined && (
-        <span className="text-[11px] font-normal text-slate-400 tabular-nums shrink-0">{mu}</span>
+        <span className="text-[11px] font-normal text-slate-400 dark:text-slate-400 tabular-nums shrink-0">
+          {mu}
+        </span>
       )}
     </span>
   );

@@ -15,7 +15,7 @@ import { SessionSummaryPage } from "@/pages/summary/SessionSummaryPage";
 function FullPageLoader() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-canvas">
-      <div className="h-6 w-6 animate-spin rounded-full border-2 border-brand-700 border-t-transparent" />
+      <div className="h-6 w-6 animate-spin rounded-full border-2 border-brand-700 dark:border-brand-400 border-t-transparent" />
     </div>
   );
 }

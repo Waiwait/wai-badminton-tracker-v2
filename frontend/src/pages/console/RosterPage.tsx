@@ -214,8 +214,10 @@ export function RosterPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Roster & Members</h1>
-          <p className="text-sm text-slate-500">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+            Roster & Members
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             Manage club players, adjust skill ratings, and approve member join requests.
           </p>
         </div>
@@ -228,11 +230,11 @@ export function RosterPage() {
 
       {/* Pending Join Requests Alert Banner */}
       {pendingRequests.length > 0 && (
-        <section className="rounded-2xl bg-amber-50/70 border border-amber-200/80 p-4 sm:p-5 space-y-3">
+        <section className="rounded-2xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <UserCheck className="h-4 w-4 text-amber-700" />
-              <h2 className="text-sm font-semibold text-amber-950">
+              <UserCheck className="h-4 w-4 text-amber-700 dark:text-amber-300" />
+              <h2 className="text-sm font-semibold text-amber-950 dark:text-amber-200">
                 Pending join requests ({pendingRequests.length})
               </h2>
             </div>
@@ -242,13 +244,13 @@ export function RosterPage() {
             {pendingRequests.map((req) => (
               <div
                 key={req.id}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-white border border-amber-200/60 px-4 py-3"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl bg-white dark:bg-surface border border-amber-200/60 dark:border-amber-500/20 px-4 py-3"
               >
                 <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-900 truncate">
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
                     {req.display_name || req.email}
                   </p>
-                  <p className="text-xs text-slate-500 truncate">{req.email}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{req.email}</p>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -274,15 +276,15 @@ export function RosterPage() {
       )}
 
       {/* Segmented Tabs */}
-      <div className="inline-flex rounded-xl bg-slate-200/70 p-1">
+      <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1">
         <button
           type="button"
           onClick={() => setTab("players")}
           className={cn(
             "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
             tab === "players"
-              ? "bg-white text-slate-900 shadow-2xs"
-              : "text-slate-600 hover:text-slate-900"
+              ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+              : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
           )}
         >
           Players ({players.length})
@@ -293,8 +295,8 @@ export function RosterPage() {
           className={cn(
             "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
             tab === "accounts"
-              ? "bg-white text-slate-900 shadow-2xs"
-              : "text-slate-600 hover:text-slate-900"
+              ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+              : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
           )}
         >
           Club Accounts ({memberships.length})
@@ -306,18 +308,18 @@ export function RosterPage() {
           {/* Search & Filter */}
           <div className="flex flex-col sm:flex-row gap-3">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400 dark:text-slate-500" />
               <input
                 type="search"
                 aria-label="Search players"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search players by name..."
-                className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-600 focus:outline-none focus:ring-4 focus:ring-brand-600/15"
+                className="h-10 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-10 pr-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-600/15 dark:focus:ring-brand-400/20"
               />
             </div>
 
-            <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 self-start">
+            <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-surface p-1 self-start">
               {(["ALL", "M", "F"] as const).map((g) => (
                 <button
                   key={g}
@@ -326,8 +328,8 @@ export function RosterPage() {
                   className={cn(
                     "rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
                     genderFilter === g
-                      ? "bg-brand-50 text-brand-800"
-                      : "text-slate-600 hover:text-slate-900"
+                      ? "bg-brand-50 text-brand-800 dark:bg-brand-500/15 dark:text-brand-300"
+                      : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
                   )}
                 >
                   {g === "ALL" ? "All" : g === "M" ? "Men" : "Women"}
@@ -337,29 +339,33 @@ export function RosterPage() {
           </div>
 
           {loadingPlayers ? (
-            <div className="rounded-2xl bg-white border border-slate-200 p-6 text-sm text-slate-400">
+            <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 text-sm text-slate-400 dark:text-slate-500">
               Loading roster...
             </div>
           ) : filteredPlayers.length === 0 ? (
-            <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center space-y-2">
-              <p className="text-sm font-medium text-slate-800">No players found</p>
-              <p className="text-xs text-slate-500">
+            <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                No players found
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
                 {players.length === 0
                   ? "Add your first club player to get started."
                   : "Try adjusting your search or gender filter."}
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
               {filteredPlayers.map((player) => (
                 <div
                   key={player.id}
-                  className="flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 hover:bg-slate-50/70 transition-colors"
+                  className="flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
                 >
                   <div className="min-w-0 flex items-center gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-medium text-slate-900 truncate">{player.name}</span>
+                        <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {player.name}
+                        </span>
                         <GenderBadge gender={player.gender} />
                         {player.verified && (
                           <Badge tone="brand">
@@ -368,7 +374,7 @@ export function RosterPage() {
                           </Badge>
                         )}
                       </div>
-                      <p className="text-xs text-slate-500 tabular-nums mt-0.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                         Rating μ {player.mu ?? "—"} · σ {player.sigma ?? "—"}
                       </p>
                     </div>
@@ -393,7 +399,7 @@ export function RosterPage() {
                         }
                       }}
                       aria-label={`Delete ${player.name}`}
-                      className="text-slate-400 hover:text-rose-600"
+                      className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -404,7 +410,7 @@ export function RosterPage() {
           )}
         </section>
       ) : (
-        <section className="divide-y divide-slate-100 rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden">
+        <section className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
           {memberships.map((m) => (
             <div
               key={m.id}
@@ -412,7 +418,7 @@ export function RosterPage() {
             >
               <div className="min-w-0 space-y-1">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-medium text-slate-900">
+                  <span className="font-medium text-slate-900 dark:text-slate-100">
                     {m.display_name || m.email}
                   </span>
                   <Badge
@@ -427,7 +433,7 @@ export function RosterPage() {
                     {m.status === "approved" ? m.role : m.status}
                   </Badge>
                 </div>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   {m.email}
                   {m.linked_player ? ` · Player profile: ${m.linked_player.name}` : " · Not linked"}
                 </p>
