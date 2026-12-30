@@ -1,0 +1,874 @@
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+
+from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
+from ninja.errors import HttpError
+
+from accounts.models import Club
+from engine import (
+    MatchmakingWeights,
+    PlayerCandidate,
+    PlayerRating,
+    generate_matches,
+    is_cancelled_game,
+    rate_match,
+)
+
+from .models import (
+    Court,
+    GenderPair,
+    Match,
+    MatchParticipant,
+    MatchTeam,
+    Pair,
+    Player,
+    PlayerSession,
+    Session,
+    UpcomingMatch,
+)
+from .schemas import (
+    ActiveMatchOut,
+    CourtOut,
+    FinishMatchOut,
+    GenerateQueueOut,
+    MatchHistoryItemOut,
+    PairOut,
+    PaymentCellOut,
+    PaymentPlayerRowOut,
+    PaymentReportOut,
+    PaymentSessionHeaderOut,
+    PlayerBriefOut,
+    PlayerSummaryRowOut,
+    RegenerateQueueOut,
+    SessionOut,
+    SessionPlayerOut,
+    SessionStateOut,
+    SessionSummaryOut,
+    SwitchPlayersOut,
+    UpcomingMatchOut,
+)
+
+
+def serialize_session(session: Session) -> SessionOut:
+    return SessionOut(
+        id=session.id,
+        uuid=session.uuid,
+        club_slug=session.club.slug,
+        club_name=session.club.name,
+        date=session.date,
+        venue=session.venue,
+        active=session.active,
+        max_courts=session.club.max_courts,
+    )
+
+
+def _brief_player(player: Player, *, include_ratings: bool) -> PlayerBriefOut:
+    return PlayerBriefOut(
+        id=player.id,
+        name=player.name,
+        gender=player.gender,  # type: ignore[arg-type]
+        mu=player.mu if include_ratings else None,
+    )
+
+
+def _top_upcoming_by_queue(session: Session) -> list[tuple[UpcomingMatch, int]]:
+    """
+    Return the highest-value UpcomingMatch for each queue_number along with
+    the total number of candidates in that queue slot.
+    """
+    rows = list(UpcomingMatch.objects.filter(session=session).order_by("queue_number", "-value", "id"))
+    grouped: dict[int, list[UpcomingMatch]] = defaultdict(list)
+    for row in rows:
+        grouped[row.queue_number].append(row)
+
+    result: list[tuple[UpcomingMatch, int]] = []
+    for queue_number in sorted(grouped.keys()):
+        bucket = grouped[queue_number]
+        result.append((bucket[0], len(bucket)))
+    return result
+
+
+def _serialize_upcoming_match(
+    upcoming: UpcomingMatch,
+    alternatives_remaining: int,
+    players_by_id: dict[int, Player],
+    *,
+    include_ratings: bool,
+) -> UpcomingMatchOut | None:
+    t1_ids = list(upcoming.team1_player_ids)
+    t2_ids = list(upcoming.team2_player_ids)
+    if any(pid not in players_by_id for pid in (*t1_ids, *t2_ids)):
+        return None
+    return UpcomingMatchOut(
+        id=upcoming.id,
+        queue_number=upcoming.queue_number,
+        value=upcoming.value,
+        alternatives_remaining=alternatives_remaining,
+        team1=[_brief_player(players_by_id[pid], include_ratings=include_ratings) for pid in t1_ids],
+        team2=[_brief_player(players_by_id[pid], include_ratings=include_ratings) for pid in t2_ids],
+    )
+
+
+def _active_match_player_ids(session: Session) -> set[int]:
+    return set(
+        MatchParticipant.objects.filter(
+            match_team__match__court__session=session,
+            match_team__match__finished=False,
+        ).values_list("player_id", flat=True)
+    )
+
+
+def build_session_state(session: Session, *, is_admin: bool) -> SessionStateOut:
+    now = timezone.now()
+
+    # Load all courts + their unfinished matches in minimal queries
+    courts = list(session.courts.all().order_by("number"))
+    active_matches = (
+        Match.objects.filter(court__session=session, finished=False)
+        .prefetch_related("teams__participants__player")
+        .select_related("court")
+    )
+    active_match_by_court: dict[int, Match] = {m.court_id: m for m in active_matches}
+
+    in_match_ids: set[int] = set()
+    courts_out: list[CourtOut] = []
+    for court in courts:
+        match = active_match_by_court.get(court.id)
+        match_out: ActiveMatchOut | None = None
+        if match is not None:
+            team1_players: list[PlayerBriefOut] = []
+            team2_players: list[PlayerBriefOut] = []
+            for team in match.teams.all():
+                briefs = []
+                for participant in team.participants.all():
+                    in_match_ids.add(participant.player_id)
+                    briefs.append(_brief_player(participant.player, include_ratings=is_admin))
+                if team.team_number == 1:
+                    team1_players = briefs
+                else:
+                    team2_players = briefs
+
+            elapsed = max(0, int((now - match.started_at).total_seconds()))
+            match_out = ActiveMatchOut(
+                id=match.id,
+                started_at=match.started_at,
+                elapsed_seconds=elapsed,
+                team1=team1_players,
+                team2=team2_players,
+            )
+
+        courts_out.append(
+            CourtOut(
+                id=court.id,
+                number=court.number,
+                active=court.active,
+                match=match_out,
+            )
+        )
+
+    # Upcoming queue
+    top_upcoming = _top_upcoming_by_queue(session)
+    queued_player_ids: set[int] = set()
+    for upcoming, _ in top_upcoming:
+        queued_player_ids.update(upcoming.team1_player_ids)
+        queued_player_ids.update(upcoming.team2_player_ids)
+
+    queued_players_map = (
+        {p.id: p for p in Player.objects.filter(id__in=queued_player_ids)}
+        if queued_player_ids
+        else {}
+    )
+
+    upcoming_out: list[UpcomingMatchOut] = []
+    for upcoming, count in top_upcoming:
+        serialized = _serialize_upcoming_match(
+            upcoming,
+            count,
+            queued_players_map,
+            include_ratings=is_admin,
+        )
+        if serialized is not None:
+            upcoming_out.append(serialized)
+
+    # Session players split into waiting vs paused (excluding active & queued players from waiting)
+    player_sessions = list(
+        PlayerSession.objects.filter(session=session)
+        .select_related("player")
+        .order_by("player__name")
+    )
+    waiting_out: list[SessionPlayerOut] = []
+    paused_out: list[SessionPlayerOut] = []
+
+    for ps in player_sessions:
+        item = SessionPlayerOut(
+            player_session_id=ps.id,
+            player_id=ps.player_id,
+            name=ps.player.name,
+            gender=ps.player.gender,  # type: ignore[arg-type]
+            mu=ps.player.mu if is_admin else None,
+            games_played=ps.games_played,
+            games_skipped=ps.games_skipped,
+            pause=ps.pause,
+            paid=ps.paid if is_admin else False,
+        )
+        if ps.pause:
+            paused_out.append(item)
+        elif ps.player_id not in in_match_ids and ps.player_id not in queued_player_ids:
+            waiting_out.append(item)
+
+    # Pairs & GenderPairs
+    pairs_out: list[PairOut] = []
+    for pair in Pair.objects.filter(session=session).select_related(
+        "player1_session__player", "player2_session__player"
+    ):
+        p1 = pair.player1_session.player
+        p2 = pair.player2_session.player
+        pairs_out.append(
+            PairOut(
+                id=pair.id,
+                kind="pair",
+                player1_session_id=pair.player1_session_id,
+                player1_name=p1.name,
+                player1_gender=p1.gender,  # type: ignore[arg-type]
+                player2_session_id=pair.player2_session_id,
+                player2_name=p2.name,
+                player2_gender=p2.gender,  # type: ignore[arg-type]
+            )
+        )
+    for gpair in GenderPair.objects.filter(session=session).select_related(
+        "player_session__player"
+    ):
+        p1 = gpair.player_session.player
+        pairs_out.append(
+            PairOut(
+                id=gpair.id,
+                kind="gender",
+                player1_session_id=gpair.player_session_id,
+                player1_name=p1.name,
+                player1_gender=p1.gender,  # type: ignore[arg-type]
+                required_gender=gpair.gender,  # type: ignore[arg-type]
+            )
+        )
+
+    # Finished match history (zero N+1)
+    finished_matches = (
+        Match.objects.filter(court__session=session, finished=True)
+        .select_related("court")
+        .prefetch_related("teams__participants__player")
+        .order_by("-id")
+    )
+    history_out: list[MatchHistoryItemOut] = []
+    for match in finished_matches:
+        teams = list(match.teams.all())
+        if len(teams) != 2:
+            continue
+        t1 = teams[0] if teams[0].team_number == 1 else teams[1]
+        t2 = teams[1] if teams[1].team_number == 2 else teams[0]
+        winner_team = 1 if t1.is_winner else (2 if t2.is_winner else None)
+        history_out.append(
+            MatchHistoryItemOut(
+                id=match.id,
+                court_number=match.court.number,
+                started_at=match.started_at,
+                finished_at=match.finished_at,
+                cancelled=match.cancelled,
+                team1=[
+                    _brief_player(p.player, include_ratings=False) for p in t1.participants.all()
+                ],
+                team2=[
+                    _brief_player(p.player, include_ratings=False) for p in t2.participants.all()
+                ],
+                team1_score=t1.score,
+                team2_score=t2.score,
+                winner_team=winner_team,
+            )
+        )
+
+    return SessionStateOut(
+        session=serialize_session(session),
+        is_admin=is_admin,
+        courts=courts_out,
+        upcoming_matches=upcoming_out,
+        waiting_players=waiting_out,
+        paused_players=paused_out,
+        pairs=pairs_out,
+        history=history_out,
+    )
+
+
+def _played_history_for_session(
+    session: Session,
+) -> tuple[dict[int, dict[int, int]], dict[int, dict[int, int]]]:
+    """Compute teammate and opponent counts from non-cancelled matches in the session."""
+    matches = (
+        Match.objects.filter(court__session=session, cancelled=False)
+        .prefetch_related("teams__participants")
+    )
+    played_with: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    played_against: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+
+    for match in matches:
+        teams = list(match.teams.all())
+        if len(teams) != 2:
+            continue
+        t1_ids = [p.player_id for p in teams[0].participants.all()]
+        t2_ids = [p.player_id for p in teams[1].participants.all()]
+
+        for team_ids in (t1_ids, t2_ids):
+            for i in range(len(team_ids)):
+                for j in range(i + 1, len(team_ids)):
+                    a, b = team_ids[i], team_ids[j]
+                    played_with[a][b] += 1
+                    played_with[b][a] += 1
+
+        for a in t1_ids:
+            for b in t2_ids:
+                played_against[a][b] += 1
+                played_against[b][a] += 1
+
+    return played_with, played_against
+
+
+def generate_queue_candidates(session: Session, queue_number: int) -> GenerateQueueOut:
+    if queue_number < 0:
+        raise HttpError(400, "queue_number must be non-negative.")
+
+    with transaction.atomic():
+        # Clear any existing candidates for the target slot, and lock other slots to their top pick
+        UpcomingMatch.objects.filter(session=session, queue_number=queue_number).delete()
+
+        other_top = _top_upcoming_by_queue(session)
+        queued_in_other_slots: set[int] = set()
+        for top_match, _ in other_top:
+            UpcomingMatch.objects.filter(
+                session=session,
+                queue_number=top_match.queue_number,
+            ).exclude(id=top_match.id).delete()
+            queued_in_other_slots.update(top_match.team1_player_ids)
+            queued_in_other_slots.update(top_match.team2_player_ids)
+
+        in_match_ids = _active_match_player_ids(session)
+        excluded_ids = in_match_ids | queued_in_other_slots
+
+        waiting_sessions = list(
+            PlayerSession.objects.filter(session=session, pause=False)
+            .exclude(player_id__in=excluded_ids)
+            .select_related("player")
+            .order_by("player_id")
+        )
+
+        if len(waiting_sessions) < 4:
+            raise HttpError(400, "Need at least 4 waiting players to generate an upcoming match.")
+
+        played_with, played_against = _played_history_for_session(session)
+
+        partners: dict[int, int] = {}
+        for p1_id, p2_id in Pair.objects.filter(session=session).values_list(
+            "player1_session__player_id",
+            "player2_session__player_id",
+        ):
+            partners[p1_id] = p2_id
+            partners[p2_id] = p1_id
+
+        gender_reqs: dict[int, str] = dict(
+            GenderPair.objects.filter(session=session).values_list(
+                "player_session__player_id",
+                "gender",
+            )
+        )
+
+        candidates = [
+            PlayerCandidate(
+                id=ps.player_id,
+                name=ps.player.name,
+                gender=ps.player.gender,  # type: ignore[arg-type]
+                mu=float(ps.player.mu),
+                sigma=float(ps.player.sigma),
+                games_played=ps.games_played,
+                games_skipped=ps.games_skipped,
+                played_with=dict(played_with[ps.player_id]),
+                played_against=dict(played_against[ps.player_id]),
+                partner_id=partners.get(ps.player_id),
+                required_gender=gender_reqs.get(ps.player_id),  # type: ignore[arg-type]
+            )
+            for ps in waiting_sessions
+        ]
+
+        club = session.club
+        weights = MatchmakingWeights(
+            games_played=club.games_played_weight,
+            fairness=club.fairness_weight,
+            played_with=club.played_with_weight,
+            played_against=club.played_against_weight,
+            gender=club.gender_weight,
+            skill_difference=club.skill_difference_weight,
+        )
+
+        generated = generate_matches(candidates, weights=weights)
+        if not generated:
+            raise HttpError(
+                400,
+                "No valid matches can be generated with current pair/gender constraints.",
+            )
+
+        created_rows = UpcomingMatch.objects.bulk_create(
+            [
+                UpcomingMatch(
+                    session=session,
+                    value=Decimal(str(match.score)),
+                    team1_player_ids=list(match.team1),
+                    team2_player_ids=list(match.team2),
+                    queue_number=queue_number,
+                )
+                for match in generated
+            ]
+        )
+
+        top_row = max(created_rows, key=lambda r: r.value)
+        players_map = {ps.player_id: ps.player for ps in waiting_sessions}
+        top_out = _serialize_upcoming_match(
+            top_row,
+            len(created_rows),
+            players_map,
+            include_ratings=True,
+        )
+        assert top_out is not None
+
+    return GenerateQueueOut(
+        queue_number=queue_number,
+        generated_count=len(created_rows),
+        top_match=top_out,
+    )
+
+
+def regenerate_queue_candidate(session: Session, upcoming_match_id: int) -> RegenerateQueueOut:
+    with transaction.atomic():
+        upcoming = UpcomingMatch.objects.filter(id=upcoming_match_id, session=session).first()
+        if upcoming is None:
+            raise HttpError(404, "Upcoming match not found in this session.")
+
+        queue_number = upcoming.queue_number
+        upcoming.delete()
+
+        remaining = list(
+            UpcomingMatch.objects.filter(session=session, queue_number=queue_number).order_by(
+                "-value", "id"
+            )
+        )
+        if not remaining:
+            return RegenerateQueueOut(queue_number=queue_number, remaining_count=0, top_match=None)
+
+        top_row = remaining[0]
+        pids = [*top_row.team1_player_ids, *top_row.team2_player_ids]
+        players_map = {p.id: p for p in Player.objects.filter(id__in=pids)}
+        top_out = _serialize_upcoming_match(
+            top_row,
+            len(remaining),
+            players_map,
+            include_ratings=True,
+        )
+
+    return RegenerateQueueOut(
+        queue_number=queue_number,
+        remaining_count=len(remaining),
+        top_match=top_out,
+    )
+
+
+def start_upcoming_match_on_court(
+    session: Session,
+    court_id: int,
+    upcoming_match_id: int | None = None,
+) -> Match:
+    with transaction.atomic():
+        court = Court.objects.select_for_update().filter(id=court_id, session=session).first()
+        if court is None:
+            raise HttpError(404, "Court not found in this session.")
+        if not court.active:
+            raise HttpError(400, "Cannot start a match on a disabled court.")
+        if Match.objects.filter(court=court, finished=False).exists():
+            raise HttpError(409, "Court already has an active match in progress.")
+
+        if upcoming_match_id is not None:
+            upcoming = (
+                UpcomingMatch.objects.select_for_update()
+                .filter(id=upcoming_match_id, session=session)
+                .first()
+            )
+        else:
+            upcoming = (
+                UpcomingMatch.objects.select_for_update()
+                .filter(session=session, queue_number=0)
+                .order_by("-value", "id")
+                .first()
+            )
+
+        if upcoming is None:
+            raise HttpError(404, "No upcoming match available to start.")
+
+        t1_ids = list(upcoming.team1_player_ids)
+        t2_ids = list(upcoming.team2_player_ids)
+        all_ids = [*t1_ids, *t2_ids]
+        if len(t1_ids) != 2 or len(t2_ids) != 2 or len(set(all_ids)) != 4:
+            raise HttpError(400, "Upcoming match does not contain 4 distinct players.")
+
+        in_match_ids = _active_match_player_ids(session)
+        available_ids = set(
+            PlayerSession.objects.filter(
+                session=session,
+                pause=False,
+                player_id__in=all_ids,
+            )
+            .exclude(player_id__in=in_match_ids)
+            .values_list("player_id", flat=True)
+        )
+
+        if len(available_ids) != 4:
+            upcoming.delete()
+            raise HttpError(
+                409,
+                "One or more players in this upcoming match are no longer available. "
+                "Removed stale candidate.",
+            )
+
+        match = Match.objects.create(court=court)
+        team1 = MatchTeam.objects.create(match=match, team_number=1)
+        team2 = MatchTeam.objects.create(match=match, team_number=2)
+
+        MatchParticipant.objects.bulk_create(
+            [
+                *(MatchParticipant(match_team=team1, player_id=pid) for pid in t1_ids),
+                *(MatchParticipant(match_team=team2, player_id=pid) for pid in t2_ids),
+            ]
+        )
+
+        started_queue = upcoming.queue_number
+        UpcomingMatch.objects.filter(session=session, queue_number=started_queue).delete()
+        UpcomingMatch.objects.filter(session=session, queue_number__gt=started_queue).update(
+            queue_number=F("queue_number") - 1
+        )
+
+    return match
+
+
+def finish_match_service(
+    session: Session,
+    match_id: int,
+    team1_score: int,
+    team2_score: int,
+) -> FinishMatchOut:
+    if not (0 <= team1_score <= 30) or not (0 <= team2_score <= 30):
+        raise HttpError(400, "Scores must be between 0 and 30.")
+
+    with transaction.atomic():
+        match = (
+            Match.objects.select_for_update()
+            .select_related("court")
+            .filter(id=match_id, court__session=session)
+            .first()
+        )
+        if match is None:
+            raise HttpError(404, "Match not found in this session.")
+        if match.finished:
+            raise HttpError(409, "Match is already finished.")
+
+        team1 = match.teams.get(team_number=1)
+        team2 = match.teams.get(team_number=2)
+
+        cancelled = is_cancelled_game(team1_score, team2_score)
+
+        team1.score = team1_score
+        team2.score = team2_score
+
+        if cancelled or team1_score == team2_score:
+            team1.is_winner = False
+            team2.is_winner = False
+            winner_team = None
+        elif team1_score > team2_score:
+            team1.is_winner = True
+            team2.is_winner = False
+            winner_team = 1
+        else:
+            team1.is_winner = False
+            team2.is_winner = True
+            winner_team = 2
+
+        team1.save(update_fields=["score", "is_winner"])
+        team2.save(update_fields=["score", "is_winner"])
+
+        match.cancelled = cancelled
+        match.finished = True
+        match.save()
+
+        if not cancelled:
+            p1_rows = list(
+                Player.objects.select_for_update()
+                .filter(match_participations__match_team=team1)
+                .order_by("id")
+            )
+            p2_rows = list(
+                Player.objects.select_for_update()
+                .filter(match_participations__match_team=team2)
+                .order_by("id")
+            )
+
+            ratings_a = [PlayerRating(p.id, float(p.mu), float(p.sigma)) for p in p1_rows]
+            ratings_b = [PlayerRating(p.id, float(p.mu), float(p.sigma)) for p in p2_rows]
+
+            updated_a, updated_b = rate_match(ratings_a, ratings_b, team1_score, team2_score)
+
+            for updated in (*updated_a, *updated_b):
+                Player.objects.filter(id=updated.player_id).update(
+                    mu=Decimal(f"{updated.mu:.2f}"),
+                    sigma=Decimal(f"{updated.sigma:.2f}"),
+                )
+
+            played_ids = {p.id for p in (*p1_rows, *p2_rows)}
+            PlayerSession.objects.filter(
+                session=session,
+                pause=False,
+                player_id__in=played_ids,
+            ).update(games_played=F("games_played") + 1)
+            PlayerSession.objects.filter(
+                session=session,
+                pause=False,
+            ).exclude(player_id__in=played_ids).update(games_skipped=F("games_skipped") + 1)
+
+    return FinishMatchOut(
+        match_id=match.id,
+        court_number=match.court.number,
+        team1_score=team1_score,
+        team2_score=team2_score,
+        cancelled=cancelled,
+        winner_team=winner_team,
+    )
+
+
+def switch_player_service(
+    session: Session,
+    player_out_id: int,
+    player_in_id: int,
+) -> SwitchPlayersOut:
+    if player_out_id == player_in_id:
+        raise HttpError(400, "Cannot switch a player with themselves.")
+
+    with transaction.atomic():
+        ps_in = PlayerSession.objects.filter(
+            session=session,
+            player_id=player_in_id,
+            pause=False,
+        ).first()
+        if ps_in is None:
+            raise HttpError(400, "Replacement player must be active and unpaused in this session.")
+
+        in_match_ids = _active_match_player_ids(session)
+        if player_in_id in in_match_ids:
+            raise HttpError(400, "Replacement player is already in an active match.")
+
+        top_upcoming = _top_upcoming_by_queue(session)
+        for upcoming, _ in top_upcoming:
+            if player_in_id in upcoming.team1_player_ids or player_in_id in upcoming.team2_player_ids:
+                raise HttpError(400, "Replacement player is already in an upcoming match.")
+
+        # Case 1: Swap inside an active match
+        mp = (
+            MatchParticipant.objects.select_for_update()
+            .filter(
+                player_id=player_out_id,
+                match_team__match__court__session=session,
+                match_team__match__finished=False,
+            )
+            .first()
+        )
+        if mp is not None:
+            mp.player_id = player_in_id
+            mp.save(update_fields=["player"])
+            return SwitchPlayersOut(swapped_in="active_match", queue_number=None)
+
+        # Case 2: Swap inside a top upcoming match
+        for upcoming, _ in top_upcoming:
+            t1 = list(upcoming.team1_player_ids)
+            t2 = list(upcoming.team2_player_ids)
+            swapped = False
+            if player_out_id in t1:
+                t1[t1.index(player_out_id)] = player_in_id
+                swapped = True
+            elif player_out_id in t2:
+                t2[t2.index(player_out_id)] = player_in_id
+                swapped = True
+
+            if swapped:
+                upcoming.team1_player_ids = t1
+                upcoming.team2_player_ids = t2
+                upcoming.save(update_fields=["team1_player_ids", "team2_player_ids"])
+                # Prune stale alternatives in the same queue slot
+                UpcomingMatch.objects.filter(
+                    session=session,
+                    queue_number=upcoming.queue_number,
+                ).exclude(id=upcoming.id).delete()
+                return SwitchPlayersOut(
+                    swapped_in="upcoming_match",
+                    queue_number=upcoming.queue_number,
+                )
+
+    raise HttpError(400, "Player to switch out is not in an active or upcoming match.")
+
+
+def build_session_summary(session: Session) -> SessionSummaryOut:
+    stats: dict[int, dict] = {}
+
+    matches = (
+        Match.objects.filter(court__session=session, finished=True, cancelled=False)
+        .prefetch_related("teams__participants__player")
+    )
+
+    for match in matches:
+        teams = list(match.teams.all())
+        winner_team = next((t for t in teams if t.is_winner), None)
+        if winner_team is None:
+            continue
+        loser_team = next((t for t in teams if t.id != winner_team.id), None)
+
+        for participant in winner_team.participants.all():
+            p = participant.player
+            entry = stats.setdefault(
+                p.id, {"player": p, "wins": 0, "losses": 0}
+            )
+            entry["wins"] += 1
+
+        if loser_team is not None:
+            for participant in loser_team.participants.all():
+                p = participant.player
+                entry = stats.setdefault(
+                    p.id, {"player": p, "wins": 0, "losses": 0}
+                )
+                entry["losses"] += 1
+
+    sorted_rows = sorted(
+        stats.values(),
+        key=lambda row: (
+            -(row["wins"] / (row["wins"] + row["losses"])),
+            -(row["wins"] + row["losses"]),
+            row["player"].name.lower(),
+        ),
+    )
+
+    leaderboard = [
+        PlayerSummaryRowOut(
+            rank=idx,
+            player_id=row["player"].id,
+            name=row["player"].name,
+            gender=row["player"].gender,  # type: ignore[arg-type]
+            games=row["wins"] + row["losses"],
+            wins=row["wins"],
+            losses=row["losses"],
+            win_rate=round(row["wins"] / (row["wins"] + row["losses"]) * 100.0, 1),
+        )
+        for idx, row in enumerate(sorted_rows, start=1)
+    ]
+
+    return SessionSummaryOut(
+        session=serialize_session(session),
+        leaderboard=leaderboard,
+    )
+
+
+def build_payment_report(
+    club: Club,
+    year: int | None = None,
+    month: int | None = None,
+    *,
+    unpaid_only: bool = False,
+) -> PaymentReportOut:
+    today = timezone.localdate()
+    y = year or today.year
+    m = month or today.month
+
+    try:
+        start_date = date(y, m, 1)
+    except ValueError as exc:
+        raise HttpError(400, "Invalid year or month.") from exc
+
+    end_date = date(y + 1, 1, 1) if m == 12 else date(y, m + 1, 1)
+
+    sessions = list(
+        Session.objects.filter(club=club, date__gte=start_date, date__lt=end_date).order_by(
+            "date", "id"
+        )
+    )
+    player_sessions = (
+        PlayerSession.objects.filter(session__in=sessions)
+        .select_related("player", "session")
+        .order_by("player__name", "session__date")
+    )
+
+    by_player: dict[int, dict] = {}
+    for ps in player_sessions:
+        entry = by_player.setdefault(
+            ps.player_id,
+            {
+                "player_id": ps.player_id,
+                "name": ps.player.name,
+                "by_session": {},
+            },
+        )
+        entry["by_session"][ps.session_id] = ps
+
+    player_rows: list[PaymentPlayerRowOut] = []
+    for entry in by_player.values():
+        attended = 0
+        unpaid = 0
+        cells: list[PaymentCellOut] = []
+
+        for s in sessions:
+            ps = entry["by_session"].get(s.id)
+            if ps is not None and ps.games_played > 0:
+                attended += 1
+                if not ps.paid:
+                    unpaid += 1
+                cells.append(
+                    PaymentCellOut(
+                        session_id=s.id,
+                        player_session_id=ps.id,
+                        paid=ps.paid,
+                        games_played=ps.games_played,
+                    )
+                )
+            else:
+                cells.append(
+                    PaymentCellOut(
+                        session_id=s.id,
+                        player_session_id=None,
+                        paid=False,
+                        games_played=0,
+                    )
+                )
+
+        if unpaid_only and unpaid == 0:
+            continue
+
+        player_rows.append(
+            PaymentPlayerRowOut(
+                player_id=entry["player_id"],
+                name=entry["name"],
+                sessions_attended=attended,
+                unpaid_sessions=unpaid,
+                cells=cells,
+            )
+        )
+
+    player_rows.sort(key=lambda r: (-r.sessions_attended, r.name.lower()))
+
+    return PaymentReportOut(
+        club_slug=club.slug,
+        year=y,
+        month=m,
+        sessions=[
+            PaymentSessionHeaderOut(id=s.id, uuid=s.uuid, date=s.date, venue=s.venue)
+            for s in sessions
+        ],
+        players=player_rows,
+    )

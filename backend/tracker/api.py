@@ -1,3 +1,607 @@
-from ninja import Router
+from typing import Literal
+from uuid import UUID
+
+from django.db import IntegrityError, transaction
+from django.db.models import F, Max
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from ninja import Router, Status
+from ninja.errors import HttpError
+from ninja.security import django_auth
+
+from accounts.models import Club
+from accounts.permissions import is_club_admin, require_club_admin, require_session_admin
+
+from .models import (
+    Court,
+    GenderPair,
+    Match,
+    Pair,
+    Player,
+    PlayerSession,
+    Session,
+    UpcomingMatch,
+)
+from .schemas import (
+    AddSessionPlayersIn,
+    ClubSettingsOut,
+    ClubSettingsUpdateIn,
+    CourtOut,
+    FinishMatchIn,
+    FinishMatchOut,
+    GenerateQueueOut,
+    PairCreateIn,
+    PairOut,
+    PausePlayerIn,
+    PaymentReportOut,
+    PlayerCreateIn,
+    PlayerOut,
+    PlayerUpdateIn,
+    RegenerateQueueOut,
+    SessionCreateIn,
+    SessionOut,
+    SessionPlayerOut,
+    SessionStateOut,
+    SessionSummaryOut,
+    SessionUpdateIn,
+    StartMatchIn,
+    SwitchPlayersIn,
+    SwitchPlayersOut,
+    TogglePaymentOut,
+)
+from .services import (
+    build_payment_report,
+    build_session_state,
+    build_session_summary,
+    finish_match_service,
+    generate_queue_candidates,
+    regenerate_queue_candidate,
+    serialize_session,
+    start_upcoming_match_on_court,
+    switch_player_service,
+)
 
 router = Router()
+
+
+def _serialize_club_settings(club: Club) -> ClubSettingsOut:
+    return ClubSettingsOut(
+        id=club.id,
+        name=club.name,
+        slug=club.slug,
+        max_courts=club.max_courts,
+        timezone=club.timezone,
+        games_played_weight=club.games_played_weight,
+        fairness_weight=club.fairness_weight,
+        played_with_weight=club.played_with_weight,
+        played_against_weight=club.played_against_weight,
+        gender_weight=club.gender_weight,
+        skill_difference_weight=club.skill_difference_weight,
+    )
+
+
+def _serialize_player(player: Player) -> PlayerOut:
+    return PlayerOut(
+        id=player.id,
+        name=player.name,
+        gender=player.gender,  # type: ignore[arg-type]
+        mu=player.mu,
+        sigma=player.sigma,
+        account_id=player.account_id,
+        verified=player.verified,
+    )
+
+
+# ====================== CLUB SETTINGS & ROSTER ======================
+
+
+@router.get("/clubs/{slug}/settings", auth=django_auth, response=ClubSettingsOut)
+def get_club_settings(request, slug: str):
+    club, _ = require_club_admin(request.user, slug)
+    return _serialize_club_settings(club)
+
+
+@router.patch("/clubs/{slug}/settings", auth=django_auth, response=ClubSettingsOut)
+def update_club_settings(request, slug: str, payload: ClubSettingsUpdateIn):
+    club, _ = require_club_admin(request.user, slug)
+
+    updates: list[str] = []
+    if payload.name is not None:
+        name = payload.name.strip()
+        if not name:
+            raise HttpError(400, "Club name cannot be empty.")
+        club.name = name
+        updates.append("name")
+
+    if payload.max_courts is not None:
+        if not (1 <= payload.max_courts <= 50):
+            raise HttpError(400, "max_courts must be between 1 and 50.")
+        club.max_courts = payload.max_courts
+        updates.append("max_courts")
+
+    if payload.timezone is not None:
+        tz = payload.timezone.strip()
+        if not tz:
+            raise HttpError(400, "timezone cannot be empty.")
+        club.timezone = tz
+        updates.append("timezone")
+
+    weight_fields = (
+        "games_played_weight",
+        "fairness_weight",
+        "played_with_weight",
+        "played_against_weight",
+        "gender_weight",
+        "skill_difference_weight",
+    )
+    for field_name in weight_fields:
+        val = getattr(payload, field_name)
+        if val is not None:
+            if val < 0:
+                raise HttpError(400, f"{field_name} must be non-negative.")
+            setattr(club, field_name, val)
+            updates.append(field_name)
+
+    if updates:
+        club.save(update_fields=updates)
+
+    return _serialize_club_settings(club)
+
+
+@router.get("/clubs/{slug}/players", auth=django_auth, response=list[PlayerOut])
+def list_club_players(
+    request,
+    slug: str,
+    q: str | None = None,
+    unlinked: bool = False,
+):
+    club, _ = require_club_admin(request.user, slug)
+    qs = Player.objects.filter(club=club).order_by("name")
+    if q:
+        qs = qs.filter(name__icontains=q.strip())
+    if unlinked:
+        qs = qs.filter(account__isnull=True)
+    return [_serialize_player(p) for p in qs]
+
+
+@router.post("/clubs/{slug}/players", auth=django_auth, response={201: PlayerOut})
+def create_club_player(request, slug: str, payload: PlayerCreateIn):
+    club, _ = require_club_admin(request.user, slug)
+    name = payload.name.strip()
+    if not name:
+        raise HttpError(400, "Player name is required.")
+
+    try:
+        with transaction.atomic():
+            player = Player.objects.create(
+                club=club,
+                name=name,
+                gender=payload.gender,
+                mu=payload.mu,
+                sigma=payload.sigma,
+            )
+    except IntegrityError as exc:
+        raise HttpError(409, f"A player named '{name}' already exists in this club.") from exc
+
+    return Status(201, _serialize_player(player))
+
+
+@router.patch("/clubs/{slug}/players/{player_id}", auth=django_auth, response=PlayerOut)
+def update_club_player(request, slug: str, player_id: int, payload: PlayerUpdateIn):
+    club, _ = require_club_admin(request.user, slug)
+    player = get_object_or_404(Player, id=player_id, club=club)
+
+    updates: list[str] = []
+    if payload.name is not None:
+        name = payload.name.strip()
+        if not name:
+            raise HttpError(400, "Player name cannot be empty.")
+        player.name = name
+        updates.append("name")
+
+    if payload.gender is not None:
+        player.gender = payload.gender
+        updates.append("gender")
+
+    if payload.mu is not None:
+        player.mu = payload.mu
+        updates.append("mu")
+
+    if payload.sigma is not None:
+        player.sigma = payload.sigma
+        updates.append("sigma")
+
+    if updates:
+        try:
+            with transaction.atomic():
+                player.save(update_fields=updates)
+        except IntegrityError as exc:
+            raise HttpError(409, "A player with that name already exists in this club.") from exc
+
+    return _serialize_player(player)
+
+
+@router.delete("/clubs/{slug}/players/{player_id}", auth=django_auth)
+def delete_club_player(request, slug: str, player_id: int):
+    club, _ = require_club_admin(request.user, slug)
+    player = get_object_or_404(Player, id=player_id, club=club)
+    player.delete()
+    return {"status": "ok"}
+
+
+# ====================== SESSIONS ======================
+
+
+@router.get("/clubs/{slug}/sessions", auth=django_auth, response=list[SessionOut])
+def list_club_sessions(request, slug: str):
+    club, _ = require_club_admin(request.user, slug)
+    sessions = Session.objects.filter(club=club).select_related("club").order_by("-date", "-id")
+    return [serialize_session(s) for s in sessions]
+
+
+@router.post("/clubs/{slug}/sessions", auth=django_auth, response={201: SessionOut})
+def create_club_session(request, slug: str, payload: SessionCreateIn):
+    club, _ = require_club_admin(request.user, slug)
+    if payload.initial_courts < 0 or payload.initial_courts > club.max_courts:
+        raise HttpError(400, f"initial_courts must be between 0 and {club.max_courts}.")
+
+    with transaction.atomic():
+        session = Session.objects.create(
+            club=club,
+            date=payload.session_date or timezone.localdate(),
+            venue=payload.venue.strip() or "Main Hall",
+            active=payload.active,
+        )
+        if payload.initial_courts > 0:
+            Court.objects.bulk_create(
+                [
+                    Court(session=session, number=n, active=True)
+                    for n in range(1, payload.initial_courts + 1)
+                ]
+            )
+
+    return Status(201, serialize_session(session))
+
+
+@router.patch("/clubs/{slug}/sessions/{session_uuid}", auth=django_auth, response=SessionOut)
+def update_club_session(request, slug: str, session_uuid: UUID, payload: SessionUpdateIn):
+    club, _ = require_club_admin(request.user, slug)
+    session = get_object_or_404(Session.objects.select_related("club"), uuid=session_uuid, club=club)
+
+    if payload.venue is not None:
+        session.venue = payload.venue.strip() or "Main Hall"
+    if payload.session_date is not None:
+        session.date = payload.session_date
+    if payload.active is not None:
+        session.active = payload.active
+
+    session.save()
+    return serialize_session(session)
+
+
+@router.get("/sessions/{session_uuid}/state", response=SessionStateOut)
+def get_session_state(request, session_uuid: UUID):
+    session = get_object_or_404(Session.objects.select_related("club"), uuid=session_uuid)
+    admin = is_club_admin(request.user, session.club)
+    return build_session_state(session, is_admin=admin)
+
+
+@router.get("/sessions/{session_uuid}/summary", response=SessionSummaryOut)
+def get_session_summary(request, session_uuid: UUID):
+    session = get_object_or_404(Session.objects.select_related("club"), uuid=session_uuid)
+    return build_session_summary(session)
+
+
+# ====================== LIVE SESSION CONTROLS ======================
+
+
+@router.post(
+    "/sessions/{session_uuid}/players",
+    auth=django_auth,
+    response=list[SessionPlayerOut],
+)
+def add_players_to_session(request, session_uuid: UUID, payload: AddSessionPlayersIn):
+    session, _ = require_session_admin(request.user, session_uuid)
+    if not payload.player_ids:
+        raise HttpError(400, "player_ids cannot be empty.")
+
+    club_players = list(Player.objects.filter(club=session.club, id__in=payload.player_ids))
+    if len(club_players) != len(set(payload.player_ids)):
+        raise HttpError(404, "One or more players were not found in this club.")
+
+    results: list[SessionPlayerOut] = []
+    with transaction.atomic():
+        for player in club_players:
+            ps, created = PlayerSession.objects.get_or_create(session=session, player=player)
+            if not created and ps.pause:
+                ps.pause = False
+                ps.save(update_fields=["pause"])
+            results.append(
+                SessionPlayerOut(
+                    player_session_id=ps.id,
+                    player_id=player.id,
+                    name=player.name,
+                    gender=player.gender,  # type: ignore[arg-type]
+                    mu=player.mu,
+                    games_played=ps.games_played,
+                    games_skipped=ps.games_skipped,
+                    pause=ps.pause,
+                    paid=ps.paid,
+                )
+            )
+    return results
+
+
+@router.post(
+    "/sessions/{session_uuid}/players/{player_id}/pause",
+    auth=django_auth,
+    response=SessionPlayerOut,
+)
+def set_player_pause(request, session_uuid: UUID, player_id: int, payload: PausePlayerIn):
+    session, _ = require_session_admin(request.user, session_uuid)
+    ps = get_object_or_404(
+        PlayerSession.objects.select_related("player"),
+        session=session,
+        player_id=player_id,
+    )
+    ps.pause = payload.pause
+    ps.save(update_fields=["pause"])
+
+    return SessionPlayerOut(
+        player_session_id=ps.id,
+        player_id=ps.player_id,
+        name=ps.player.name,
+        gender=ps.player.gender,  # type: ignore[arg-type]
+        mu=ps.player.mu,
+        games_played=ps.games_played,
+        games_skipped=ps.games_skipped,
+        pause=ps.pause,
+        paid=ps.paid,
+    )
+
+
+@router.post("/sessions/{session_uuid}/courts", auth=django_auth, response={201: CourtOut})
+def add_court(request, session_uuid: UUID):
+    session, _ = require_session_admin(request.user, session_uuid)
+
+    with transaction.atomic():
+        inactive_court = (
+            Court.objects.select_for_update()
+            .filter(session=session, active=False)
+            .order_by("number")
+            .first()
+        )
+        if inactive_court is not None:
+            inactive_court.active = True
+            inactive_court.save(update_fields=["active"])
+            court = inactive_court
+        else:
+            last_number = (
+                Court.objects.filter(session=session).aggregate(Max("number"))["number__max"] or 0
+            )
+            if last_number >= session.club.max_courts:
+                raise HttpError(
+                    400,
+                    f"Maximum of {session.club.max_courts} courts allowed. "
+                    "Increase max_courts in club settings.",
+                )
+            court = Court.objects.create(session=session, number=last_number + 1, active=True)
+
+    return Status(201, CourtOut(id=court.id, number=court.number, active=court.active, match=None))
+
+
+@router.post(
+    "/sessions/{session_uuid}/courts/{court_id}/disable",
+    auth=django_auth,
+    response=CourtOut,
+)
+def disable_court(request, session_uuid: UUID, court_id: int):
+    session, _ = require_session_admin(request.user, session_uuid)
+
+    with transaction.atomic():
+        court = get_object_or_404(
+            Court.objects.select_for_update(),
+            id=court_id,
+            session=session,
+        )
+        if Match.objects.filter(court=court, finished=False).exists():
+            raise HttpError(409, "Cannot disable court while an active match is in progress.")
+        court.active = False
+        court.save(update_fields=["active"])
+
+    return CourtOut(id=court.id, number=court.number, active=court.active, match=None)
+
+
+@router.post(
+    "/sessions/{session_uuid}/queue/{queue_number}/generate",
+    auth=django_auth,
+    response=GenerateQueueOut,
+)
+def generate_upcoming_match(request, session_uuid: UUID, queue_number: int):
+    session, _ = require_session_admin(request.user, session_uuid)
+    return generate_queue_candidates(session, queue_number)
+
+
+@router.post(
+    "/sessions/{session_uuid}/queue/{upcoming_match_id}/regenerate",
+    auth=django_auth,
+    response=RegenerateQueueOut,
+)
+def regenerate_upcoming_match(request, session_uuid: UUID, upcoming_match_id: int):
+    session, _ = require_session_admin(request.user, session_uuid)
+    return regenerate_queue_candidate(session, upcoming_match_id)
+
+
+@router.delete("/sessions/{session_uuid}/queue/{queue_number}", auth=django_auth)
+def clear_queue_slot(request, session_uuid: UUID, queue_number: int):
+    session, _ = require_session_admin(request.user, session_uuid)
+    with transaction.atomic():
+        UpcomingMatch.objects.filter(session=session, queue_number=queue_number).delete()
+        UpcomingMatch.objects.filter(session=session, queue_number__gt=queue_number).update(
+            queue_number=F("queue_number") - 1
+        )
+    return {"status": "ok"}
+
+
+@router.post(
+    "/sessions/{session_uuid}/courts/{court_id}/start-match",
+    auth=django_auth,
+    response={201: dict},
+)
+def start_match(
+    request,
+    session_uuid: UUID,
+    court_id: int,
+    payload: StartMatchIn | None = None,
+):
+    session, _ = require_session_admin(request.user, session_uuid)
+    upcoming_id = payload.upcoming_match_id if payload is not None else None
+    match = start_upcoming_match_on_court(session, court_id, upcoming_match_id=upcoming_id)
+    return Status(201, {"match_id": match.id, "court_id": match.court_id})
+
+
+@router.post(
+    "/sessions/{session_uuid}/matches/{match_id}/finish",
+    auth=django_auth,
+    response=FinishMatchOut,
+)
+def finish_match(request, session_uuid: UUID, match_id: int, payload: FinishMatchIn):
+    session, _ = require_session_admin(request.user, session_uuid)
+    return finish_match_service(session, match_id, payload.team1_score, payload.team2_score)
+
+
+@router.post(
+    "/sessions/{session_uuid}/switch-players",
+    auth=django_auth,
+    response=SwitchPlayersOut,
+)
+def switch_players(request, session_uuid: UUID, payload: SwitchPlayersIn):
+    session, _ = require_session_admin(request.user, session_uuid)
+    return switch_player_service(session, payload.player_out_id, payload.player_in_id)
+
+
+@router.post("/sessions/{session_uuid}/pairs", auth=django_auth, response={201: PairOut})
+def create_pair(request, session_uuid: UUID, payload: PairCreateIn):
+    session, _ = require_session_admin(request.user, session_uuid)
+
+    has_p2 = payload.player2_session_id is not None
+    has_gender = payload.required_gender is not None
+    if has_p2 == has_gender:
+        raise HttpError(400, "Provide exactly one of player2_session_id or required_gender.")
+
+    with transaction.atomic():
+        p1_s = (
+            PlayerSession.objects.select_related("player")
+            .filter(id=payload.player1_session_id, session=session)
+            .first()
+        )
+        if p1_s is None:
+            raise HttpError(404, "Player 1 not found in this session.")
+
+        used_ids: set[int] = set()
+        for a, b in Pair.objects.filter(session=session).values_list(
+            "player1_session_id", "player2_session_id"
+        ):
+            used_ids.add(a)
+            used_ids.add(b)
+        used_ids.update(
+            GenderPair.objects.filter(session=session).values_list("player_session_id", flat=True)
+        )
+
+        if p1_s.id in used_ids:
+            raise HttpError(409, f"{p1_s.player.name} is already paired in this session.")
+
+        if has_gender:
+            assert payload.required_gender is not None
+            gpair = GenderPair.objects.create(
+                session=session,
+                player_session=p1_s,
+                gender=payload.required_gender,
+            )
+            return Status(
+                201,
+                PairOut(
+                    id=gpair.id,
+                    kind="gender",
+                    player1_session_id=p1_s.id,
+                    player1_name=p1_s.player.name,
+                    player1_gender=p1_s.player.gender,  # type: ignore[arg-type]
+                    required_gender=gpair.gender,  # type: ignore[arg-type]
+                ),
+            )
+
+        assert payload.player2_session_id is not None
+        if payload.player1_session_id == payload.player2_session_id:
+            raise HttpError(400, "Cannot pair a player with themselves.")
+
+        p2_s = (
+            PlayerSession.objects.select_related("player")
+            .filter(id=payload.player2_session_id, session=session)
+            .first()
+        )
+        if p2_s is None:
+            raise HttpError(404, "Player 2 not found in this session.")
+        if p2_s.id in used_ids:
+            raise HttpError(409, f"{p2_s.player.name} is already paired in this session.")
+
+        pair = Pair.objects.create(session=session, player1_session=p1_s, player2_session=p2_s)
+        return Status(
+            201,
+            PairOut(
+                id=pair.id,
+                kind="pair",
+                player1_session_id=p1_s.id,
+                player1_name=p1_s.player.name,
+                player1_gender=p1_s.player.gender,  # type: ignore[arg-type]
+                player2_session_id=p2_s.id,
+                player2_name=p2_s.player.name,
+                player2_gender=p2_s.player.gender,  # type: ignore[arg-type]
+            ),
+        )
+
+
+@router.delete("/sessions/{session_uuid}/pairs/{pair_id}", auth=django_auth)
+def delete_pair(
+    request,
+    session_uuid: UUID,
+    pair_id: int,
+    kind: Literal["pair", "gender"] = "pair",
+):
+    session, _ = require_session_admin(request.user, session_uuid)
+    model = GenderPair if kind == "gender" else Pair
+    deleted, _ = model.objects.filter(id=pair_id, session=session).delete()
+    if deleted == 0:
+        raise HttpError(404, "Pair not found in this session.")
+    return {"status": "ok"}
+
+
+# ====================== PAYMENTS ======================
+
+
+@router.get("/clubs/{slug}/payments", auth=django_auth, response=PaymentReportOut)
+def get_club_payments(
+    request,
+    slug: str,
+    year: int | None = None,
+    month: int | None = None,
+    unpaid_only: bool = False,
+):
+    club, _ = require_club_admin(request.user, slug)
+    return build_payment_report(club, year=year, month=month, unpaid_only=unpaid_only)
+
+
+@router.post(
+    "/clubs/{slug}/payments/{player_session_id}/toggle",
+    auth=django_auth,
+    response=TogglePaymentOut,
+)
+def toggle_payment(request, slug: str, player_session_id: int):
+    club, _ = require_club_admin(request.user, slug)
+    ps = get_object_or_404(
+        PlayerSession,
+        id=player_session_id,
+        session__club=club,
+    )
+    ps.paid = not ps.paid
+    ps.save(update_fields=["paid"])
+    return TogglePaymentOut(player_session_id=ps.id, paid=ps.paid)

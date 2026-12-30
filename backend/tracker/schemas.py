@@ -1,0 +1,278 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+from uuid import UUID
+
+from ninja import Schema
+
+# ---- Club Settings & Roster ----
+
+
+class ClubSettingsOut(Schema):
+    id: int
+    name: str
+    slug: str
+    max_courts: int
+    timezone: str
+    games_played_weight: int
+    fairness_weight: int
+    played_with_weight: int
+    played_against_weight: int
+    gender_weight: int
+    skill_difference_weight: int
+
+
+class ClubSettingsUpdateIn(Schema):
+    name: str | None = None
+    max_courts: int | None = None
+    timezone: str | None = None
+    games_played_weight: int | None = None
+    fairness_weight: int | None = None
+    played_with_weight: int | None = None
+    played_against_weight: int | None = None
+    gender_weight: int | None = None
+    skill_difference_weight: int | None = None
+
+
+class PlayerOut(Schema):
+    id: int
+    name: str
+    gender: Literal["M", "F"]
+    mu: Decimal | None = None
+    sigma: Decimal | None = None
+    account_id: int | None = None
+    verified: bool = False
+
+
+class PlayerCreateIn(Schema):
+    name: str
+    gender: Literal["M", "F"] = "M"
+    mu: Decimal = Decimal("25.00")
+    sigma: Decimal = Decimal("4.00")
+
+
+class PlayerUpdateIn(Schema):
+    name: str | None = None
+    gender: Literal["M", "F"] | None = None
+    mu: Decimal | None = None
+    sigma: Decimal | None = None
+
+
+# ---- Sessions ----
+
+
+class SessionOut(Schema):
+    id: int
+    uuid: UUID
+    club_slug: str
+    club_name: str
+    date: date
+    venue: str
+    active: bool
+    max_courts: int
+
+
+class SessionCreateIn(Schema):
+    venue: str = "Main Hall"
+    session_date: date | None = None
+    active: bool = True
+    initial_courts: int = 0
+
+
+class SessionUpdateIn(Schema):
+    venue: str | None = None
+    session_date: date | None = None
+    active: bool | None = None
+
+
+# ---- Live Session State ----
+
+
+class PlayerBriefOut(Schema):
+    id: int
+    name: str
+    gender: Literal["M", "F"]
+    mu: Decimal | None = None
+
+
+class SessionPlayerOut(Schema):
+    player_session_id: int
+    player_id: int
+    name: str
+    gender: Literal["M", "F"]
+    mu: Decimal | None = None
+    games_played: int
+    games_skipped: int
+    pause: bool
+    paid: bool
+
+
+class ActiveMatchOut(Schema):
+    id: int
+    started_at: datetime
+    elapsed_seconds: int
+    team1: list[PlayerBriefOut]
+    team2: list[PlayerBriefOut]
+
+
+class CourtOut(Schema):
+    id: int
+    number: int
+    active: bool
+    match: ActiveMatchOut | None = None
+
+
+class UpcomingMatchOut(Schema):
+    id: int
+    queue_number: int
+    value: Decimal
+    alternatives_remaining: int
+    team1: list[PlayerBriefOut]
+    team2: list[PlayerBriefOut]
+
+
+class PairOut(Schema):
+    id: int
+    kind: Literal["pair", "gender"]
+    player1_session_id: int
+    player1_name: str
+    player1_gender: Literal["M", "F"]
+    player2_session_id: int | None = None
+    player2_name: str | None = None
+    player2_gender: Literal["M", "F"] | None = None
+    required_gender: Literal["M", "F"] | None = None
+
+
+class MatchHistoryItemOut(Schema):
+    id: int
+    court_number: int
+    started_at: datetime
+    finished_at: datetime | None
+    cancelled: bool
+    team1: list[PlayerBriefOut]
+    team2: list[PlayerBriefOut]
+    team1_score: int
+    team2_score: int
+    winner_team: int | None
+
+
+class SessionStateOut(Schema):
+    session: SessionOut
+    is_admin: bool
+    courts: list[CourtOut]
+    upcoming_matches: list[UpcomingMatchOut]
+    waiting_players: list[SessionPlayerOut]
+    paused_players: list[SessionPlayerOut]
+    pairs: list[PairOut]
+    history: list[MatchHistoryItemOut]
+
+
+# ---- Live Session Mutations ----
+
+
+class AddSessionPlayersIn(Schema):
+    player_ids: list[int]
+
+
+class PausePlayerIn(Schema):
+    pause: bool
+
+
+class StartMatchIn(Schema):
+    upcoming_match_id: int | None = None
+
+
+class FinishMatchIn(Schema):
+    team1_score: int
+    team2_score: int
+
+
+class FinishMatchOut(Schema):
+    match_id: int
+    court_number: int
+    team1_score: int
+    team2_score: int
+    cancelled: bool
+    winner_team: int | None
+
+
+class SwitchPlayersIn(Schema):
+    player_out_id: int
+    player_in_id: int
+
+
+class SwitchPlayersOut(Schema):
+    swapped_in: Literal["active_match", "upcoming_match"]
+    queue_number: int | None = None
+
+
+class PairCreateIn(Schema):
+    player1_session_id: int
+    player2_session_id: int | None = None
+    required_gender: Literal["M", "F"] | None = None
+
+
+class GenerateQueueOut(Schema):
+    queue_number: int
+    generated_count: int
+    top_match: UpcomingMatchOut
+
+
+class RegenerateQueueOut(Schema):
+    queue_number: int
+    remaining_count: int
+    top_match: UpcomingMatchOut | None = None
+
+
+# ---- Summary & Payments ----
+
+
+class PlayerSummaryRowOut(Schema):
+    rank: int
+    player_id: int
+    name: str
+    gender: Literal["M", "F"]
+    games: int
+    wins: int
+    losses: int
+    win_rate: float
+
+
+class SessionSummaryOut(Schema):
+    session: SessionOut
+    leaderboard: list[PlayerSummaryRowOut]
+
+
+class PaymentSessionHeaderOut(Schema):
+    id: int
+    uuid: UUID
+    date: date
+    venue: str
+
+
+class PaymentCellOut(Schema):
+    session_id: int
+    player_session_id: int | None
+    paid: bool
+    games_played: int
+
+
+class PaymentPlayerRowOut(Schema):
+    player_id: int
+    name: str
+    sessions_attended: int
+    unpaid_sessions: int
+    cells: list[PaymentCellOut]
+
+
+class PaymentReportOut(Schema):
+    club_slug: str
+    year: int
+    month: int
+    sessions: list[PaymentSessionHeaderOut]
+    players: list[PaymentPlayerRowOut]
+
+
+class TogglePaymentOut(Schema):
+    player_session_id: int
+    paid: bool
