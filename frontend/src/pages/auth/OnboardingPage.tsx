@@ -191,8 +191,7 @@ export function OnboardingPage() {
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {memberships.map((m) => {
-                const canManage =
-                  m.status === "approved" && (m.role === "owner" || m.role === "admin");
+                const isApproved = m.status === "approved";
 
                 return (
                   <div
@@ -204,7 +203,7 @@ export function OnboardingPage() {
                         <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {m.club.name}
                         </span>
-                        {m.status === "approved" ? (
+                        {isApproved ? (
                           <Badge tone="brand">{m.role}</Badge>
                         ) : m.status === "pending" ? (
                           <Badge tone="amber">
@@ -221,7 +220,7 @@ export function OnboardingPage() {
                       </p>
                     </div>
 
-                    {canManage && (
+                    {isApproved && (
                       <Link to={`/c/${m.club.slug}/sessions`}>
                         <Button size="sm" variant="secondary">
                           Open

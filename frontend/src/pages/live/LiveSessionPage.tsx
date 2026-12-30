@@ -5,12 +5,15 @@ import {
   Copy,
   History,
   LayoutGrid,
+  Play,
   Plus,
   RefreshCw,
   Sliders,
   Sparkles,
   Trash2,
   Trophy,
+  UserMinus,
+  UserPlus,
   Users,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
@@ -18,13 +21,16 @@ import { Link, useParams } from "react-router-dom";
 import { ApiError } from "@/api/client";
 import {
   addCourt,
+  cancelSessionSignup,
   clearQueue,
   disableCourt,
   finishMatch,
   generateQueue,
   getSessionState,
   regenerateQueue,
+  signUpForSession,
   startMatchOnCourt,
+  updateClubSession,
 } from "@/api/tracker";
 import type { Court, UpcomingMatch } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
@@ -157,6 +163,36 @@ export function LiveSessionPage() {
       notify(err instanceof ApiError ? err.message : "Could not clear queue", "error"),
   });
 
+  const signUpMutation = useMutation({
+    mutationFn: () => signUpForSession(uuid),
+    onSuccess: () => {
+      invalidate();
+      notify("Signed up! You're on the session roster.");
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not sign up", "error"),
+  });
+
+  const cancelSignUpMutation = useMutation({
+    mutationFn: () => cancelSessionSignup(uuid),
+    onSuccess: () => {
+      invalidate();
+      notify("Sign-up cancelled");
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not cancel sign-up", "error"),
+  });
+
+  const startLiveMutation = useMutation({
+    mutationFn: (clubSlug: string) => updateClubSession(clubSlug, uuid, { active: true }),
+    onSuccess: () => {
+      invalidate();
+      notify("Session started live");
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not start session", "error"),
+  });
+
   if (isLoading) {
     return (
       <main className="min-h-screen flex items-center justify-center bg-canvas">
@@ -184,6 +220,14 @@ export function LiveSessionPage() {
   }
 
   const { session, is_admin: isAdmin } = state;
+  const isClubMember = Boolean(isAdmin || state.is_club_member);
+  const hasLinkedPlayer = Boolean(state.has_linked_player);
+  const sessionStatus = session.status ?? (session.active ? "live" : "past");
+  const isSignupOpen = session.signup_open ?? true;
+  const isSignedUp = Boolean(session.is_signed_up);
+  const playerCount = session.player_count ?? state.waiting_players.length;
+  const isFull = session.max_players != null && playerCount >= session.max_players;
+  const formattedStartTime = session.start_time ? session.start_time.slice(0, 5) : null;
 
   const upcomingBySlot = new Map<number, UpcomingMatch>();
   for (const up of state.upcoming_matches) {
@@ -218,10 +262,10 @@ export function LiveSessionPage() {
       <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-surface/95 backdrop-blur">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            {isAdmin && (
+            {isClubMember && (
               <Link
                 to={`/c/${session.club_slug}/sessions`}
-                aria-label="Back to club console"
+                aria-label="Back to club sessions"
                 className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100"
               >
                 <ArrowLeft className="h-4 w-4" />
@@ -232,17 +276,46 @@ export function LiveSessionPage() {
                 <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
                   {session.club_name}
                 </h1>
-                <Badge tone={session.active ? "brand" : "neutral"}>
-                  {session.active ? "Live" : "Ended"}
+                <Badge
+                  tone={
+                    sessionStatus === "live"
+                      ? "brand"
+                      : sessionStatus === "upcoming"
+                        ? "sky"
+                        : "neutral"
+                  }
+                >
+                  {sessionStatus === "live"
+                    ? "Live"
+                    : sessionStatus === "upcoming"
+                      ? "Upcoming"
+                      : "Ended"}
                 </Badge>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {session.venue} · {formatSessionDate(session.date)}
+                {formattedStartTime ? ` · ${formattedStartTime}` : ""}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {sessionStatus === "live" &&
+              isClubMember &&
+              hasLinkedPlayer &&
+              isSignupOpen &&
+              !isSignedUp &&
+              !isFull && (
+                <Button
+                  size="sm"
+                  loading={signUpMutation.isPending}
+                  onClick={() => signUpMutation.mutate()}
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Sign up</span>
+                </Button>
+              )}
+
             <ThemeToggle />
 
             <Button
@@ -276,7 +349,61 @@ export function LiveSessionPage() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 sm:px-6 py-6 space-y-6">
-        {!session.active && (
+        {sessionStatus === "upcoming" && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-sky-50/80 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/25 px-4 py-3 text-sm text-sky-900 dark:text-sky-100">
+            <div className="space-y-0.5">
+              <p className="font-medium">
+                Scheduled session · {session.date}
+                {formattedStartTime ? ` at ${formattedStartTime}` : ""}
+              </p>
+              <p className="text-xs text-sky-800/80 dark:text-sky-200/80">
+                {playerCount}
+                {session.max_players ? ` / ${session.max_players}` : ""} signed up onto the session
+                roster.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isClubMember && hasLinkedPlayer && (
+                <>
+                  {isSignedUp ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!isSignupOpen}
+                      loading={cancelSignUpMutation.isPending}
+                      onClick={() => cancelSignUpMutation.mutate()}
+                    >
+                      <UserMinus className="h-3.5 w-3.5" />
+                      Cancel sign-up
+                    </Button>
+                  ) : isSignupOpen && !isFull ? (
+                    <Button
+                      size="sm"
+                      loading={signUpMutation.isPending}
+                      onClick={() => signUpMutation.mutate()}
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      Sign up
+                    </Button>
+                  ) : null}
+                </>
+              )}
+              {isAdmin && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={startLiveMutation.isPending}
+                  onClick={() => startLiveMutation.mutate(session.club_slug)}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Start live
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {sessionStatus === "past" && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 px-4 py-3 text-sm text-slate-700 dark:text-slate-200">
             <span>This session has ended.</span>
             <Link to={`/s/${session.uuid}/summary`}>
@@ -572,15 +699,24 @@ export function LiveSessionPage() {
             </aside>
           )}
 
-          {/* Non-admin waiting list on mobile 'players' tab */}
-          {!isAdmin && mobileTab === "players" && (
-            <section className="lg:hidden rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+          {/* Non-admin waiting / signed-up roster */}
+          {!isAdmin && (
+            <section
+              className={cn(
+                "lg:col-span-12 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 space-y-3",
+                mobileTab !== "players" && "hidden lg:block"
+              )}
+            >
               <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Waiting players ({state.waiting_players.length})
+                {sessionStatus === "upcoming"
+                  ? `Signed-up roster (${state.waiting_players.length})`
+                  : `Waiting players (${state.waiting_players.length})`}
               </h2>
               {state.waiting_players.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No players waiting right now.
+                  {sessionStatus === "upcoming"
+                    ? "No players have signed up yet."
+                    : "No players waiting right now."}
                 </p>
               ) : (
                 <div className="flex flex-wrap gap-2">

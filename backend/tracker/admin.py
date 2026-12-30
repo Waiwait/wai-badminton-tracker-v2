@@ -24,8 +24,19 @@ class PlayerAdmin(admin.ModelAdmin):
 
 @admin.register(Session)
 class SessionAdmin(admin.ModelAdmin):
-    list_display = ("id", "club", "date", "venue", "active", "uuid")
-    list_filter = ("club", "active")
+    list_display = (
+        "id",
+        "club",
+        "date",
+        "start_time",
+        "venue",
+        "active",
+        "signup_open",
+        "max_players",
+        "ended_at",
+        "uuid",
+    )
+    list_filter = ("club", "active", "signup_open")
     ordering = ("-date",)
 
 
