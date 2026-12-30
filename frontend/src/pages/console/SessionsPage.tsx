@@ -6,6 +6,7 @@ import {
   CalendarPlus,
   CheckCircle2,
   Clock,
+  CreditCard,
   ExternalLink,
   Info,
   LayoutGrid,
@@ -37,13 +38,14 @@ import {
   updateClubSession,
 } from "@/api/tracker";
 import type { SessionInfo, SessionScope, SessionStatus } from "@/api/types";
+import { SessionPaymentBanner } from "@/components/SessionPaymentBanner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input, Select } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
-import { cn, formatSessionDate, getTodayLocalIsoDate } from "@/lib/utils";
+import { cn, formatGbp, formatSessionDate, getTodayLocalIsoDate } from "@/lib/utils";
 import { PlayerChip } from "@/pages/live/PlayerChip";
 
 const CUSTOM_VENUE_VALUE = "__custom__";
@@ -93,6 +95,7 @@ export function SessionsPage() {
   const [sessionDate, setSessionDate] = useState(getTodayLocalIsoDate);
   const [startTime, setStartTime] = useState("");
   const [maxPlayers, setMaxPlayers] = useState("");
+  const [sessionPrice, setSessionPrice] = useState("");
   const [signupOpen, setSignupOpen] = useState(true);
   const [initialCourts, setInitialCourts] = useState("4");
 
@@ -104,6 +107,7 @@ export function SessionsPage() {
   const [editDate, setEditDate] = useState(getTodayLocalIsoDate);
   const [editStartTime, setEditStartTime] = useState("");
   const [editMaxPlayers, setEditMaxPlayers] = useState("");
+  const [editPrice, setEditPrice] = useState("");
   const [editSignupOpen, setEditSignupOpen] = useState(true);
 
   // Delete modal state
@@ -125,6 +129,7 @@ export function SessionsPage() {
       ? ["Main Hall"]
       : (settings.venues ?? []).filter((v) => v.trim().length > 0);
   const maxCourts = settings?.max_courts ?? membership?.club.max_courts ?? 4;
+  const monzoPaymentsEnabled = Boolean(settings?.monzo_payments_enabled);
 
   const invalidateSessions = (sessionUuid?: string) => {
     queryClient.invalidateQueries({ queryKey: ["club", slug, "sessions"] });
@@ -138,6 +143,7 @@ export function SessionsPage() {
       const isCustom = selectedVenue === CUSTOM_VENUE_VALUE;
       const resolvedVenue = (isCustom ? customVenue : selectedVenue).trim() || "Main Hall";
       const parsedMax = maxPlayers.trim() ? Number(maxPlayers) : null;
+      const trimmedPrice = sessionPrice.trim();
       return createClubSession(slug, {
         venue: resolvedVenue,
         session_date: sessionDate,
@@ -145,6 +151,7 @@ export function SessionsPage() {
         active: createMode === "live",
         signup_open: signupOpen,
         max_players: parsedMax,
+        ...(monzoPaymentsEnabled ? { price: trimmedPrice ? trimmedPrice : "0.00" } : {}),
         initial_courts: Number(initialCourts) || 0,
         save_venue: isCustom && saveCustomVenue,
       });
@@ -175,6 +182,8 @@ export function SessionsPage() {
       const resolvedVenue = (isCustom ? editCustomVenue : editSelectedVenue).trim() || "Main Hall";
       const trimmedTime = editStartTime.trim();
       const trimmedMax = editMaxPlayers.trim();
+      const trimmedPrice = editPrice.trim();
+      const showPriceInEdit = monzoPaymentsEnabled || editingSession.price != null;
       return updateClubSession(slug, editingSession.uuid, {
         venue: resolvedVenue,
         session_date: editDate,
@@ -182,6 +191,12 @@ export function SessionsPage() {
         clear_start_time: !trimmedTime,
         max_players: trimmedMax ? Number(trimmedMax) : undefined,
         clear_max_players: !trimmedMax,
+        ...(showPriceInEdit
+          ? {
+              price: trimmedPrice ? trimmedPrice : undefined,
+              clear_price: !trimmedPrice,
+            }
+          : {}),
         signup_open: editSignupOpen,
         save_venue: isCustom && editSaveCustomVenue,
       });
@@ -246,7 +261,12 @@ export function SessionsPage() {
     mutationFn: (sessionUuid: string) => signUpForSession(sessionUuid),
     onSuccess: (updated) => {
       invalidateSessions(updated.uuid);
-      notify("Signed up! You're on the session roster.");
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
+      notify(
+        updated.viewer_payment?.status === "pending"
+          ? "Signed up! Use the Monzo.me link below to pay."
+          : "Signed up! You're on the session roster."
+      );
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.message : "Could not sign up", "error");
@@ -257,6 +277,7 @@ export function SessionsPage() {
     mutationFn: (sessionUuid: string) => cancelSessionSignup(sessionUuid),
     onSuccess: (updated) => {
       invalidateSessions(updated.uuid);
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
       notify("Sign-up cancelled");
     },
     onError: (err) => {
@@ -275,6 +296,7 @@ export function SessionsPage() {
     }) => removePlayerFromSession(sessionUuid, playerId),
     onSuccess: (_, vars) => {
       invalidateSessions(vars.sessionUuid);
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
       notify(`Removed ${vars.playerName} from session roster`);
     },
     onError: (err) => {
@@ -301,6 +323,7 @@ export function SessionsPage() {
     setSessionDate(getTodayLocalIsoDate());
     setStartTime(mode === "upcoming" ? "19:00" : "");
     setMaxPlayers("");
+    setSessionPrice(settings?.default_session_price ?? "");
     setSignupOpen(true);
     setInitialCourts(String(Math.min(4, maxCourts)));
     setCreateOpen(true);
@@ -317,6 +340,7 @@ export function SessionsPage() {
     setEditDate(session.date);
     setEditStartTime(toInputTime(session.start_time));
     setEditMaxPlayers(session.max_players ? String(session.max_players) : "");
+    setEditPrice(session.price ?? "");
     setEditSignupOpen(session.signup_open ?? true);
   }
 
@@ -355,17 +379,20 @@ export function SessionsPage() {
     }
 
     if (isSignedUp) {
+      const viewerPaid = session.viewer_payment?.status === "paid";
       return (
         <Button
           variant="secondary"
           size={size}
-          disabled={!isOpen}
+          disabled={!isOpen || viewerPaid}
           loading={cancelling}
           onClick={() => cancelSignUpMutation.mutate(session.uuid)}
           title={
-            isOpen
-              ? "Cancel your sign-up and remove yourself from this session roster"
-              : "Sign-ups are closed. Ask a club admin to make changes."
+            viewerPaid
+              ? "You've already paid for this session. Ask a club admin to make changes."
+              : isOpen
+                ? "Cancel your sign-up and remove yourself from this session roster"
+                : "Sign-ups are closed. Ask a club admin to make changes."
           }
         >
           <UserMinus className="h-3.5 w-3.5" />
@@ -403,6 +430,8 @@ export function SessionsPage() {
     const status = resolveStatus(session);
     const players = session.signed_up_players ?? [];
     const count = session.player_count ?? players.length;
+    const showAdminPaymentDots =
+      isAdmin && Boolean(session.monzo_payments_enabled) && Number(session.price ?? 0) > 0;
 
     if (status === "past") return null;
 
@@ -438,6 +467,24 @@ export function SessionsPage() {
                   )}
                 >
                   <PlayerChip name={player.name} gender={player.gender} compact />
+                  {showAdminPaymentDots &&
+                    (player.paid ? (
+                      <span
+                        title={
+                          player.payment_method === "monzo"
+                            ? "Paid via Monzo"
+                            : "Marked paid"
+                        }
+                        className="inline-flex items-center text-brand-600 dark:text-brand-400"
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                      </span>
+                    ) : (
+                      <span
+                        title="Payment pending"
+                        className="inline-block h-1.5 w-1.5 rounded-full bg-amber-500"
+                      />
+                    ))}
                   {isAdmin && (
                     <button
                       type="button"
@@ -467,6 +514,8 @@ export function SessionsPage() {
 
   function renderLiveHero(session: SessionInfo) {
     const formattedTime = formatStartTime(session.start_time);
+    const formattedPrice =
+      session.price && Number(session.price) > 0 ? formatGbp(session.price) : null;
     const isSignedUp = Boolean(session.is_signed_up);
     const isOpen = session.signup_open ?? true;
 
@@ -483,6 +532,12 @@ export function SessionsPage() {
                 <Badge tone="brand">
                   <CheckCircle2 className="h-3 w-3" />
                   Signed up
+                </Badge>
+              )}
+              {formattedPrice && (
+                <Badge tone="neutral">
+                  <CreditCard className="h-3 w-3" />
+                  {formattedPrice}
                 </Badge>
               )}
               {!isOpen && (
@@ -556,6 +611,14 @@ export function SessionsPage() {
           )}
         </div>
 
+        {session.viewer_payment && (
+          <SessionPaymentBanner
+            payment={session.viewer_payment}
+            webhookConnected={Boolean(session.monzo_webhook_connected)}
+            onRefresh={() => invalidateSessions(session.uuid)}
+          />
+        )}
+
         {renderRosterChips(session)}
 
         <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -584,6 +647,8 @@ export function SessionsPage() {
 
   function renderUpcomingCard(session: SessionInfo) {
     const formattedTime = formatStartTime(session.start_time);
+    const formattedPrice =
+      session.price && Number(session.price) > 0 ? formatGbp(session.price) : null;
     const isSignedUp = Boolean(session.is_signed_up);
     const isOpen = session.signup_open ?? true;
     const count = session.player_count ?? session.signed_up_players?.length ?? 0;
@@ -602,6 +667,12 @@ export function SessionsPage() {
                 <Badge tone="brand">
                   <CheckCircle2 className="h-3 w-3" />
                   Signed up
+                </Badge>
+              )}
+              {formattedPrice && (
+                <Badge tone="neutral">
+                  <CreditCard className="h-3 w-3" />
+                  {formattedPrice}
                 </Badge>
               )}
               {!isOpen ? (
@@ -659,6 +730,14 @@ export function SessionsPage() {
             )}
           </div>
         </div>
+
+        {session.viewer_payment && (
+          <SessionPaymentBanner
+            payment={session.viewer_payment}
+            webhookConnected={Boolean(session.monzo_webhook_connected)}
+            onRefresh={() => invalidateSessions(session.uuid)}
+          />
+        )}
 
         {renderRosterChips(session)}
 
@@ -722,6 +801,9 @@ export function SessionsPage() {
 
   function renderPastRow(session: SessionInfo) {
     const formattedTime = formatStartTime(session.start_time);
+    const formattedPrice =
+      session.price && Number(session.price) > 0 ? formatGbp(session.price) : null;
+    const viewerPayment = session.viewer_payment;
 
     return (
       <div
@@ -736,10 +818,23 @@ export function SessionsPage() {
             </span>
             {filter === "all" && <Badge tone="neutral">Past</Badge>}
             {session.is_signed_up && <Badge tone="brand">Attended</Badge>}
+            {viewerPayment?.status === "paid" && (
+              <Badge tone="brand">
+                <CheckCircle2 className="h-3 w-3" />
+                Paid
+              </Badge>
+            )}
+            {viewerPayment?.status === "pending" && (
+              <Badge tone="amber">
+                <Clock className="h-3 w-3" />
+                Payment pending
+              </Badge>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <span>{formatSessionDate(session.date)}</span>
             {formattedTime && <span>{formattedTime}</span>}
+            {formattedPrice && <span>{formattedPrice}</span>}
             {session.player_count !== undefined && (
               <span>{formatCount(session.player_count, "player")}</span>
             )}
@@ -750,6 +845,17 @@ export function SessionsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {viewerPayment?.status === "pending" && viewerPayment.monzo_me_url && (
+            <a
+              href={viewerPayment.monzo_me_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-xl bg-brand-700 hover:bg-brand-800 dark:bg-brand-600 dark:hover:bg-brand-500 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+            >
+              Pay {formatGbp(viewerPayment.amount) ?? `£${viewerPayment.amount}`}
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
           <Link to={`/s/${session.uuid}/summary`}>
             <Button variant="secondary" size="sm">
               <Trophy className="h-3.5 w-3.5" />
@@ -1122,6 +1228,25 @@ export function SessionsPage() {
             />
           </div>
 
+          {monzoPaymentsEnabled && (
+            <Input
+              label="Session price (£ GBP)"
+              name="session_price"
+              type="number"
+              min={0}
+              max={9999.99}
+              step="0.01"
+              placeholder="0.00 (Free)"
+              value={sessionPrice}
+              onChange={(e) => setSessionPrice(e.target.value)}
+              hint={
+                settings?.default_session_price
+                  ? `Pre-filled from club default (${formatGbp(settings.default_session_price)}). Set to 0 for a free session.`
+                  : "Signed-up members will receive a clickable Monzo.me link for this amount."
+              }
+            />
+          )}
+
           <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
             <input
               type="checkbox"
@@ -1209,16 +1334,31 @@ export function SessionsPage() {
             />
           </div>
 
-          <Input
-            label="Max players (optional)"
-            name="edit_max_players"
-            type="number"
-            min={1}
-            max={500}
-            placeholder="Unlimited"
-            value={editMaxPlayers}
-            onChange={(e) => setEditMaxPlayers(e.target.value)}
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Max players (optional)"
+              name="edit_max_players"
+              type="number"
+              min={1}
+              max={500}
+              placeholder="Unlimited"
+              value={editMaxPlayers}
+              onChange={(e) => setEditMaxPlayers(e.target.value)}
+            />
+            {(monzoPaymentsEnabled || editingSession?.price != null) && (
+              <Input
+                label="Session price (£ GBP)"
+                name="edit_session_price"
+                type="number"
+                min={0}
+                max={9999.99}
+                step="0.01"
+                placeholder="Free"
+                value={editPrice}
+                onChange={(e) => setEditPrice(e.target.value)}
+              />
+            )}
+          </div>
 
           <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
             <input

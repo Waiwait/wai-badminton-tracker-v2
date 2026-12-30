@@ -1780,3 +1780,350 @@ describe("Session location dropdown, delete session, and club venue settings", (
     );
   });
 });
+
+describe("Monzo.me session payments and webhook settings", () => {
+  it("allows enabling Monzo.me payments in Club Settings and registering a Monzo webhook", async () => {
+    let savedPatch: Record<string, unknown> | null = null;
+    let registerBody: Record<string, unknown> | null = null;
+    let settingsState: Record<string, unknown> = {
+      id: 1,
+      name: "London Smash",
+      slug: "london-smash",
+      max_courts: 4,
+      timezone: "Europe/London",
+      venues: ["Main Hall"],
+      games_played_weight: 25,
+      fairness_weight: 10,
+      played_with_weight: 7,
+      played_against_weight: 4,
+      gender_weight: 2,
+      skill_difference_weight: 3,
+      monzo_payments_enabled: false,
+      monzo_username: "",
+      default_session_price: null,
+      monzo_webhook_url: null,
+      monzo_account_id: "",
+      monzo_webhook_id: "",
+      monzo_last_webhook_at: null,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "owner@smash.com",
+              display_name: "Wai",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
+              memberships: [
+                {
+                  id: 10,
+                  role: "owner",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                  },
+                  linked_player: null,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings") && method === "GET") {
+        return Promise.resolve(
+          new Response(JSON.stringify(settingsState), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings") && method === "PATCH") {
+        savedPatch = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        settingsState = {
+          ...settingsState,
+          ...savedPatch,
+          monzo_webhook_url: "https://tracker.example.com/api/tracker/webhooks/monzo/secret123",
+        };
+        return Promise.resolve(
+          new Response(JSON.stringify(settingsState), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (
+        url.endsWith("/api/tracker/clubs/london-smash/monzo/register-webhook") &&
+        method === "POST"
+      ) {
+        registerBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        settingsState = {
+          ...settingsState,
+          monzo_account_id: "acc_000012345678",
+          monzo_webhook_id: "webhook_0000abc",
+        };
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              webhook_id: "webhook_0000abc",
+              account_id: "acc_000012345678",
+              webhook_url: "https://tracker.example.com/api/tracker/webhooks/monzo/secret123",
+              already_registered: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/settings"]);
+    expect(await screen.findByText("Monzo.me session payments")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("Enable Monzo payments"));
+    fireEvent.change(screen.getByLabelText("Monzo.me username"), {
+      target: { value: "londonsmash" },
+    });
+    fireEvent.change(screen.getByLabelText("Default session price (£ GBP)"), {
+      target: { value: "8.50" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+
+    expect(
+      await screen.findByText("https://tracker.example.com/api/tracker/webhooks/monzo/secret123")
+    ).toBeInTheDocument();
+    expect(savedPatch).toEqual(
+      expect.objectContaining({
+        monzo_payments_enabled: true,
+        monzo_username: "londonsmash",
+        default_session_price: "8.50",
+      })
+    );
+
+    // Optionally register webhook via Monzo Developer API
+    fireEvent.change(screen.getByLabelText("One-time Monzo access token"), {
+      target: { value: "temp-monzo-token" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /register webhook with monzo/i }));
+
+    expect(await screen.findByText("Webhook connected")).toBeInTheDocument();
+    expect(registerBody).toEqual(
+      expect.objectContaining({
+        access_token: "temp-monzo-token",
+      })
+    );
+  });
+
+  it("pre-fills default session price when creating a session and shows pending Monzo link then paid state", async () => {
+    let createdPayload: Record<string, unknown> | null = null;
+    let isSignedUp = false;
+    let isPaid = false;
+
+    const makeSession = () => ({
+      id: 42,
+      uuid: "42424242-4242-4242-4242-424242424242",
+      club_slug: "london-smash",
+      club_name: "London Smash",
+      date: "2026-12-31",
+      start_time: "19:00:00",
+      venue: "Main Hall",
+      active: false,
+      status: "upcoming",
+      signup_open: true,
+      max_players: 16,
+      price: "8.50",
+      monzo_payments_enabled: true,
+      monzo_webhook_connected: true,
+      max_courts: 4,
+      player_count: isSignedUp ? 1 : 0,
+      match_count: 0,
+      is_signed_up: isSignedUp,
+      viewer_payment: isSignedUp
+        ? {
+            player_session_id: 901,
+            amount: "8.50",
+            currency: "GBP",
+            status: isPaid ? "paid" : "pending",
+            payment_reference: "BMT-7K4M9P",
+            monzo_me_url: isPaid ? null : "https://monzo.me/londonsmash/8.50?d=BMT-7K4M9P",
+            payment_method: isPaid ? "manual" : "",
+            paid_at: isPaid ? "2026-12-30T20:00:00Z" : null,
+          }
+        : null,
+      signed_up_players: isSignedUp
+        ? [
+            {
+              player_id: 7,
+              name: "Alice",
+              gender: "F",
+              player_session_id: 901,
+              paid: isPaid,
+              payment_method: isPaid ? "manual" : "",
+            },
+          ]
+        : [],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "alice@smash.com",
+              display_name: "Alice",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
+              memberships: [
+                {
+                  id: 10,
+                  role: "owner",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                  },
+                  linked_player: { id: 7, name: "Alice", verified: true },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              name: "London Smash",
+              slug: "london-smash",
+              max_courts: 4,
+              timezone: "Europe/London",
+              venues: ["Main Hall"],
+              games_played_weight: 25,
+              fairness_weight: 10,
+              played_with_weight: 7,
+              played_against_weight: 4,
+              gender_weight: 2,
+              skill_difference_weight: 3,
+              monzo_payments_enabled: true,
+              monzo_username: "londonsmash",
+              default_session_price: "8.50",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/api/tracker/clubs/london-smash/sessions") && method === "GET") {
+        return Promise.resolve(
+          new Response(JSON.stringify([makeSession()]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/sessions") && method === "POST") {
+        createdPayload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSession()), {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (
+        url.endsWith("/api/tracker/sessions/42424242-4242-4242-4242-424242424242/signup") &&
+        method === "POST"
+      ) {
+        isSignedUp = true;
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSession()), {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/sessions"]);
+    expect(await screen.findByText("£8.50")).toBeInTheDocument();
+
+    // Opening Schedule session pre-fills default price £8.50
+    fireEvent.click(screen.getByRole("button", { name: /schedule session/i }));
+    const priceInput = (await screen.findByLabelText("Session price (£ GBP)")) as HTMLInputElement;
+    expect(priceInput.value).toBe("8.50");
+    fireEvent.submit(priceInput.closest("form")!);
+    expect(await screen.findByText("Upcoming session scheduled")).toBeInTheDocument();
+    expect(createdPayload).toEqual(expect.objectContaining({ price: "8.50" }));
+
+    // Member signs up -> sees Payment pending + clickable Monzo.me link with reference
+    fireEvent.click(screen.getByRole("button", { name: /^sign up$/i }));
+    expect(await screen.findByText("Payment pending · £8.50")).toBeInTheDocument();
+    expect(screen.getByText(/Ref: BMT-7K4M9P/)).toBeInTheDocument();
+    const monzoLink = screen.getByRole("link", { name: /pay £8\.50 via monzo\.me/i });
+    expect(monzoLink).toHaveAttribute(
+      "href",
+      "https://monzo.me/londonsmash/8.50?d=BMT-7K4M9P"
+    );
+
+    // Once marked paid on the payment system -> refresh shows Paid / No payment needed & hides link
+    isPaid = true;
+    fireEvent.click(screen.getByRole("button", { name: "Check payment status" }));
+    expect(await screen.findByText("Paid · £8.50")).toBeInTheDocument();
+    expect(screen.getByText("No payment needed")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /pay £8\.50 via monzo\.me/i })).not.toBeInTheDocument();
+  });
+});
+

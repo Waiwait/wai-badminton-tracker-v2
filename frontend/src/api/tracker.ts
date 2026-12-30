@@ -6,6 +6,9 @@ import type {
   Gender,
   GenerateQueueResult,
   InactivePlayersPreview,
+  MonzoWebhookEvent,
+  MonzoWebhookRegisterResult,
+  PaymentMethod,
   PaymentReport,
   Player,
   PlayerBulkImportResult,
@@ -22,17 +25,71 @@ import type {
   SwitchPlayersResult,
 } from "./types";
 
+export interface ClubSettingsUpdatePayload {
+  name?: string;
+  max_courts?: number;
+  timezone?: string;
+  venues?: string[];
+  games_played_weight?: number;
+  fairness_weight?: number;
+  played_with_weight?: number;
+  played_against_weight?: number;
+  gender_weight?: number;
+  skill_difference_weight?: number;
+  monzo_payments_enabled?: boolean;
+  monzo_username?: string;
+  default_session_price?: string | number | null;
+  clear_default_session_price?: boolean;
+  monzo_account_id?: string;
+}
+
 export function getClubSettings(slug: string): Promise<ClubSettings> {
   return apiFetch<ClubSettings>(`/api/tracker/clubs/${encodeURIComponent(slug)}/settings`);
 }
 
 export function updateClubSettings(
   slug: string,
-  payload: Partial<Omit<ClubSettings, "id" | "slug">>
+  payload: ClubSettingsUpdatePayload
 ): Promise<ClubSettings> {
   return apiPatch<ClubSettings>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/settings`,
     payload
+  );
+}
+
+export function rotateMonzoWebhookSecret(slug: string): Promise<ClubSettings> {
+  return apiPost<ClubSettings>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/monzo/rotate-webhook-secret`
+  );
+}
+
+export function registerMonzoWebhook(
+  slug: string,
+  payload: { access_token: string; account_id?: string }
+): Promise<MonzoWebhookRegisterResult> {
+  return apiPost<MonzoWebhookRegisterResult>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/monzo/register-webhook`,
+    payload
+  );
+}
+
+export function disconnectMonzoWebhook(
+  slug: string,
+  payload?: { access_token?: string; rotate_secret?: boolean }
+): Promise<ClubSettings> {
+  return apiPost<ClubSettings>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/monzo/disconnect-webhook`,
+    payload ?? { rotate_secret: true }
+  );
+}
+
+export function listMonzoWebhookEvents(
+  slug: string,
+  limit = 20
+): Promise<MonzoWebhookEvent[]> {
+  const qs = `?limit=${encodeURIComponent(String(limit))}`;
+  return apiFetch<MonzoWebhookEvent[]>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/monzo/events${qs}`
   );
 }
 
@@ -130,6 +187,7 @@ export function createClubSession(
     active?: boolean;
     signup_open?: boolean;
     max_players?: number | null;
+    price?: string | number | null;
     initial_courts?: number;
     save_venue?: boolean;
   }
@@ -149,6 +207,8 @@ export function updateClubSession(
     signup_open?: boolean;
     max_players?: number | null;
     clear_max_players?: boolean;
+    price?: string | number | null;
+    clear_price?: boolean;
     save_venue?: boolean;
   }
 ): Promise<SessionInfo> {
@@ -192,10 +252,18 @@ export function getClubPayments(
 export function togglePayment(
   slug: string,
   playerSessionId: number
-): Promise<{ player_session_id: number; paid: boolean }> {
-  return apiPost<{ player_session_id: number; paid: boolean }>(
-    `/api/tracker/clubs/${encodeURIComponent(slug)}/payments/${playerSessionId}/toggle`
-  );
+): Promise<{
+  player_session_id: number;
+  paid: boolean;
+  payment_method?: PaymentMethod;
+  paid_at?: string | null;
+}> {
+  return apiPost<{
+    player_session_id: number;
+    paid: boolean;
+    payment_method?: PaymentMethod;
+    paid_at?: string | null;
+  }>(`/api/tracker/clubs/${encodeURIComponent(slug)}/payments/${playerSessionId}/toggle`);
 }
 
 // ---- Live Session & Summary ----

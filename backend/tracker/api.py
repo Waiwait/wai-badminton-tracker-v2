@@ -1,3 +1,5 @@
+import hmac
+import json
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 from uuid import UUID
@@ -10,6 +12,7 @@ from ninja import Router, Status
 from ninja.errors import HttpError
 from ninja.security import django_auth
 
+from accounts.auth_services import get_app_base_url
 from accounts.models import Club
 from accounts.permissions import (
     is_club_admin,
@@ -24,11 +27,23 @@ from .models import (
     Court,
     GenderPair,
     Match,
+    MonzoWebhookEvent,
     Pair,
     Player,
     PlayerSession,
     Session,
     UpcomingMatch,
+)
+from .monzo import (
+    disconnect_club_monzo_webhook,
+    ensure_club_webhook_secret,
+    ensure_payment_reference,
+    normalize_monzo_account_id,
+    normalize_monzo_username,
+    parse_session_price,
+    process_monzo_webhook,
+    register_club_monzo_webhook,
+    rotate_club_webhook_secret,
 )
 from .schemas import (
     AddSessionPlayersIn,
@@ -39,6 +54,11 @@ from .schemas import (
     FinishMatchOut,
     GenerateQueueOut,
     InactivePlayersPreviewOut,
+    MonzoWebhookDisconnectIn,
+    MonzoWebhookEventOut,
+    MonzoWebhookReceiveOut,
+    MonzoWebhookRegisterIn,
+    MonzoWebhookRegisterOut,
     PairCreateIn,
     PairOut,
     PausePlayerIn,
@@ -125,9 +145,19 @@ def _maybe_save_club_venue(club: Club, venue: str) -> None:
     club.save(update_fields=["venues"])
 
 
-def _serialize_club_settings(club: Club) -> ClubSettingsOut:
+def _build_club_monzo_webhook_url(club: Club, request) -> str | None:
+    if not club.monzo_webhook_secret:
+        return None
+    base_url = get_app_base_url(request)
+    return f"{base_url}/api/tracker/webhooks/monzo/{club.monzo_webhook_secret}"
+
+
+def _serialize_club_settings(club: Club, request=None) -> ClubSettingsOut:
     raw_venues = club.venues if isinstance(club.venues, list) else []
     venues = [v for v in raw_venues if isinstance(v, str) and v.strip()]
+    webhook_url = (
+        _build_club_monzo_webhook_url(club, request) if request is not None else None
+    )
     return ClubSettingsOut(
         id=club.id,
         name=club.name,
@@ -141,6 +171,13 @@ def _serialize_club_settings(club: Club) -> ClubSettingsOut:
         played_against_weight=club.played_against_weight,
         gender_weight=club.gender_weight,
         skill_difference_weight=club.skill_difference_weight,
+        monzo_payments_enabled=club.monzo_payments_enabled,
+        monzo_username=club.monzo_username,
+        default_session_price=club.default_session_price,
+        monzo_webhook_url=webhook_url,
+        monzo_account_id=club.monzo_account_id,
+        monzo_webhook_id=club.monzo_webhook_id,
+        monzo_last_webhook_at=club.monzo_last_webhook_at,
     )
 
 
@@ -162,7 +199,7 @@ def _serialize_player(player: Player) -> PlayerOut:
 @router.get("/clubs/{slug}/settings", auth=django_auth, response=ClubSettingsOut)
 def get_club_settings(request, slug: str):
     club, _ = require_club_admin(request.user, slug)
-    return _serialize_club_settings(club)
+    return _serialize_club_settings(club, request=request)
 
 
 @router.patch("/clubs/{slug}/settings", auth=django_auth, response=ClubSettingsOut)
@@ -210,10 +247,42 @@ def update_club_settings(request, slug: str, payload: ClubSettingsUpdateIn):
             setattr(club, field_name, val)
             updates.append(field_name)
 
-    if updates:
-        club.save(update_fields=updates)
+    if payload.monzo_username is not None:
+        club.monzo_username = normalize_monzo_username(payload.monzo_username)
+        updates.append("monzo_username")
 
-    return _serialize_club_settings(club)
+    if payload.clear_default_session_price:
+        club.default_session_price = None
+        updates.append("default_session_price")
+    elif payload.default_session_price is not None:
+        club.default_session_price = parse_session_price(
+            payload.default_session_price,
+            field_name="default_session_price",
+        )
+        updates.append("default_session_price")
+
+    if payload.monzo_account_id is not None:
+        club.monzo_account_id = normalize_monzo_account_id(payload.monzo_account_id)
+        updates.append("monzo_account_id")
+
+    if payload.monzo_payments_enabled is not None:
+        club.monzo_payments_enabled = payload.monzo_payments_enabled
+        updates.append("monzo_payments_enabled")
+
+    if club.monzo_payments_enabled:
+        if not club.monzo_username:
+            raise HttpError(
+                400,
+                "Enter your club's Monzo.me username before enabling Monzo payments.",
+            )
+        if not club.monzo_webhook_secret:
+            ensure_club_webhook_secret(club, save=False)
+            updates.append("monzo_webhook_secret")
+
+    if updates:
+        club.save(update_fields=list(dict.fromkeys(updates)))
+
+    return _serialize_club_settings(club, request=request)
 
 
 @router.get("/clubs/{slug}/players", auth=django_auth, response=list[PlayerOut])
@@ -491,6 +560,7 @@ def list_club_sessions(
     scope: Literal["all", "upcoming", "past"] = "all",
 ):
     club, _ = require_club_member(request.user, slug)
+    admin = is_club_admin(request.user, club)
     club_today = get_club_today(club)
 
     player_sessions_prefetch = Prefetch(
@@ -517,7 +587,12 @@ def list_club_sessions(
     )
 
     return [
-        serialize_session(s, viewer_player_id=viewer_player_id, club_today=club_today)
+        serialize_session(
+            s,
+            viewer_player_id=viewer_player_id,
+            is_admin=admin,
+            club_today=club_today,
+        )
         for s in qs
     ]
 
@@ -531,6 +606,12 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
         raise HttpError(400, "max_players must be between 1 and 500.")
 
     venue = _clean_session_venue(payload.venue)
+    if payload.price is not None:
+        session_price = parse_session_price(payload.price, field_name="price")
+    elif club.monzo_payments_enabled and club.default_session_price is not None:
+        session_price = club.default_session_price
+    else:
+        session_price = None
 
     with transaction.atomic():
         session = Session.objects.create(
@@ -541,6 +622,7 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
             active=payload.active,
             signup_open=payload.signup_open,
             max_players=payload.max_players,
+            price=session_price,
         )
         if payload.initial_courts > 0:
             Court.objects.bulk_create(
@@ -557,7 +639,10 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
         .values_list("id", flat=True)
         .first()
     )
-    return Status(201, serialize_session(session, viewer_player_id=viewer_player_id))
+    return Status(
+        201,
+        serialize_session(session, viewer_player_id=viewer_player_id, is_admin=True),
+    )
 
 
 @router.patch("/clubs/{slug}/sessions/{session_uuid}", auth=django_auth, response=SessionOut)
@@ -585,6 +670,10 @@ def update_club_session(request, slug: str, session_uuid: UUID, payload: Session
         if not (1 <= payload.max_players <= 500):
             raise HttpError(400, "max_players must be between 1 and 500.")
         session.max_players = payload.max_players
+    if payload.clear_price:
+        session.price = None
+    elif payload.price is not None:
+        session.price = parse_session_price(payload.price, field_name="price")
 
     with transaction.atomic():
         session.save()
@@ -596,7 +685,7 @@ def update_club_session(request, slug: str, session_uuid: UUID, payload: Session
         .values_list("id", flat=True)
         .first()
     )
-    return serialize_session(session, viewer_player_id=viewer_player_id)
+    return serialize_session(session, viewer_player_id=viewer_player_id, is_admin=True)
 
 
 @router.post("/sessions/{session_uuid}/signup", auth=django_auth, response={201: SessionOut})
@@ -669,6 +758,8 @@ def add_players_to_session(request, session_uuid: UUID, payload: AddSessionPlaye
             if not created and ps.pause:
                 ps.pause = False
                 ps.save(update_fields=["pause"])
+            if session.club.monzo_payments_enabled:
+                ensure_payment_reference(ps)
             results.append(
                 SessionPlayerOut(
                     player_session_id=ps.id,
@@ -963,5 +1054,141 @@ def toggle_payment(request, slug: str, player_session_id: int):
         session__club=club,
     )
     ps.paid = not ps.paid
-    ps.save(update_fields=["paid"])
-    return TogglePaymentOut(player_session_id=ps.id, paid=ps.paid)
+    if ps.paid:
+        ps.paid_at = timezone.now()
+        ps.payment_method = PlayerSession.PaymentMethod.MANUAL
+        ps.save(update_fields=["paid", "paid_at", "payment_method"])
+    else:
+        ps.paid_at = None
+        ps.payment_method = ""
+        ps.monzo_transaction_id = ""
+        ps.save(update_fields=["paid", "paid_at", "payment_method", "monzo_transaction_id"])
+    return TogglePaymentOut(
+        player_session_id=ps.id,
+        paid=ps.paid,
+        payment_method=ps.payment_method,  # type: ignore[arg-type]
+        paid_at=ps.paid_at,
+    )
+
+
+# ====================== MONZO WEBHOOKS & DEVELOPER API ======================
+
+
+@router.post(
+    "/clubs/{slug}/monzo/rotate-webhook-secret",
+    auth=django_auth,
+    response=ClubSettingsOut,
+)
+def rotate_monzo_webhook_secret(request, slug: str):
+    club, _ = require_club_admin(request.user, slug)
+    rotate_club_webhook_secret(club)
+    return _serialize_club_settings(club, request=request)
+
+
+@router.post(
+    "/clubs/{slug}/monzo/register-webhook",
+    auth=django_auth,
+    response=MonzoWebhookRegisterOut,
+)
+def register_monzo_webhook(request, slug: str, payload: MonzoWebhookRegisterIn):
+    club, _ = require_club_admin(request.user, slug)
+    ensure_club_webhook_secret(club)
+    webhook_url = _build_club_monzo_webhook_url(club, request)
+    assert webhook_url is not None
+    result = register_club_monzo_webhook(
+        club,
+        access_token=payload.access_token,
+        webhook_url=webhook_url,
+        account_id=payload.account_id,
+    )
+    return MonzoWebhookRegisterOut(
+        webhook_id=result.webhook_id,
+        account_id=result.account_id,
+        webhook_url=result.webhook_url,
+        already_registered=result.already_registered,
+    )
+
+
+@router.post(
+    "/clubs/{slug}/monzo/disconnect-webhook",
+    auth=django_auth,
+    response=ClubSettingsOut,
+)
+def disconnect_monzo_webhook(
+    request,
+    slug: str,
+    payload: MonzoWebhookDisconnectIn | None = None,
+):
+    club, _ = require_club_admin(request.user, slug)
+    disconnect_club_monzo_webhook(
+        club,
+        access_token=payload.access_token if payload is not None else None,
+        rotate_secret=payload.rotate_secret if payload is not None else True,
+    )
+    return _serialize_club_settings(club, request=request)
+
+
+@router.get(
+    "/clubs/{slug}/monzo/events",
+    auth=django_auth,
+    response=list[MonzoWebhookEventOut],
+)
+def list_monzo_webhook_events(request, slug: str, limit: int = 20):
+    club, _ = require_club_admin(request.user, slug)
+    bounded = max(1, min(limit, 50))
+    events = (
+        MonzoWebhookEvent.objects.filter(club=club)
+        .select_related("matched_player_session__player")
+        .order_by("-received_at", "-id")[:bounded]
+    )
+    return [
+        MonzoWebhookEventOut(
+            id=ev.id,
+            event_type=ev.event_type,
+            monzo_transaction_id=ev.monzo_transaction_id,
+            amount_pence=ev.amount_pence,
+            currency=ev.currency,
+            reference_text=ev.reference_text,
+            status=ev.status,
+            detail=ev.detail,
+            matched_player_name=(
+                ev.matched_player_session.player.name if ev.matched_player_session else None
+            ),
+            received_at=ev.received_at,
+        )
+        for ev in events
+    ]
+
+
+@router.post("/webhooks/monzo/{webhook_secret}", response=MonzoWebhookReceiveOut)
+def receive_monzo_webhook(request, webhook_secret: str):
+    """
+    Central Monzo webhook endpoint for all clubs.
+    Monzo does not sign webhook requests, so each club uses a unique unguessable
+    secret path segment that authenticates and routes the event to that club.
+    """
+    token = webhook_secret.strip()
+    if not token:
+        raise HttpError(404, "Webhook not found.")
+
+    club = Club.objects.filter(monzo_webhook_secret=token).first()
+    if club is None or not club.monzo_webhook_secret or not hmac.compare_digest(
+        club.monzo_webhook_secret, token
+    ):
+        raise HttpError(404, "Webhook not found.")
+
+    try:
+        raw_body = request.body.decode("utf-8") if request.body else "{}"
+        payload = json.loads(raw_body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HttpError(400, "Invalid JSON payload.") from exc
+
+    if not isinstance(payload, dict):
+        raise HttpError(400, "Webhook payload must be a JSON object.")
+
+    result = process_monzo_webhook(club, payload)
+    return MonzoWebhookReceiveOut(
+        status=result.status,
+        detail=result.detail,
+        duplicate=result.duplicate,
+    )

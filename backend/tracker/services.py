@@ -11,6 +11,7 @@ from django.utils import timezone
 from ninja.errors import HttpError
 
 from accounts.models import Account, Club, ClubMembership
+from accounts.permissions import is_club_admin
 from engine import (
     MatchmakingWeights,
     PlayerCandidate,
@@ -32,6 +33,7 @@ from .models import (
     Session,
     UpcomingMatch,
 )
+from .monzo import build_monzo_me_url, ensure_payment_reference
 from .schemas import (
     ActiveMatchOut,
     CourtOut,
@@ -55,6 +57,7 @@ from .schemas import (
     SessionSignedUpPlayerOut,
     SessionStateOut,
     SessionSummaryOut,
+    SessionViewerPaymentOut,
     SwitchPlayersOut,
     UpcomingMatchOut,
 )
@@ -81,10 +84,53 @@ def get_session_status(
     return "upcoming"
 
 
+def _build_viewer_payment(
+    session: Session,
+    ps: PlayerSession | None,
+) -> SessionViewerPaymentOut | None:
+    if ps is None:
+        return None
+    club = session.club
+    if not club.monzo_payments_enabled:
+        return None
+    if session.price is None or session.price <= Decimal("0.00"):
+        return None
+
+    reference = ensure_payment_reference(ps)
+    if ps.paid:
+        return SessionViewerPaymentOut(
+            player_session_id=ps.id,
+            amount=session.price,
+            currency="GBP",
+            status="paid",
+            payment_reference=reference,
+            monzo_me_url=None,
+            payment_method=ps.payment_method,  # type: ignore[arg-type]
+            paid_at=ps.paid_at,
+        )
+
+    monzo_url = (
+        build_monzo_me_url(club.monzo_username, session.price, reference)
+        if club.monzo_username
+        else None
+    )
+    return SessionViewerPaymentOut(
+        player_session_id=ps.id,
+        amount=session.price,
+        currency="GBP",
+        status="pending",
+        payment_reference=reference,
+        monzo_me_url=monzo_url,
+        payment_method="",
+        paid_at=None,
+    )
+
+
 def serialize_session(
     session: Session,
     *,
     viewer_player_id: int | None = None,
+    is_admin: bool = False,
     club_today: date | None = None,
     prefetched_player_sessions: list[PlayerSession] | None = None,
 ) -> SessionOut:
@@ -108,13 +154,19 @@ def serialize_session(
             player_id=ps.player_id,
             name=ps.player.name,
             gender=ps.player.gender,  # type: ignore[arg-type]
+            player_session_id=ps.id if is_admin else None,
+            paid=ps.paid if is_admin else None,
+            payment_method=ps.payment_method if is_admin else None,  # type: ignore[arg-type]
         )
         for ps in player_sessions_sorted
     ]
-    is_signed_up = (
-        viewer_player_id is not None
-        and any(ps.player_id == viewer_player_id for ps in player_sessions_sorted)
+    viewer_ps = (
+        next((ps for ps in player_sessions_sorted if ps.player_id == viewer_player_id), None)
+        if viewer_player_id is not None
+        else None
     )
+    is_signed_up = viewer_ps is not None
+    viewer_payment = _build_viewer_payment(session, viewer_ps)
 
     return SessionOut(
         id=session.id,
@@ -128,10 +180,16 @@ def serialize_session(
         status=get_session_status(session, club_today=club_today),
         signup_open=session.signup_open,
         max_players=session.max_players,
+        price=session.price,
+        monzo_payments_enabled=bool(session.club.monzo_payments_enabled),
+        monzo_webhook_connected=bool(
+            session.club.monzo_webhook_id or session.club.monzo_last_webhook_at
+        ),
         max_courts=session.club.max_courts,
         player_count=len(signed_up_players),
         match_count=getattr(session, "match_count", 0) or 0,
         is_signed_up=is_signed_up,
+        viewer_payment=viewer_payment,
         signed_up_players=signed_up_players,
     )
 
@@ -368,6 +426,7 @@ def build_session_state(
         session=serialize_session(
             session,
             viewer_player_id=viewer_player_id,
+            is_admin=is_admin,
             prefetched_player_sessions=player_sessions,
         ),
         is_admin=is_admin,
@@ -388,6 +447,13 @@ def _ensure_player_removable_from_session(
     *,
     self_service: bool,
 ) -> None:
+    if self_service and ps.paid:
+        raise HttpError(
+            409,
+            "You have already paid for this session and cannot cancel your sign-up online. "
+            "Ask a club admin for help.",
+        )
+
     if ps.games_played > 0:
         if self_service:
             raise HttpError(
@@ -448,8 +514,14 @@ def signup_for_session_service(session: Session, account: Account) -> SessionOut
             if current_count >= locked_session.max_players:
                 raise HttpError(409, "This session is full.")
 
-        PlayerSession.objects.create(session=locked_session, player=player)
-        return serialize_session(locked_session, viewer_player_id=player.id)
+        ps = PlayerSession.objects.create(session=locked_session, player=player)
+        if locked_session.club.monzo_payments_enabled:
+            ensure_payment_reference(ps)
+        return serialize_session(
+            locked_session,
+            viewer_player_id=player.id,
+            is_admin=is_club_admin(account, locked_session.club),
+        )
 
 
 def cancel_session_signup_service(session: Session, account: Account) -> SessionOut:
@@ -478,7 +550,11 @@ def cancel_session_signup_service(session: Session, account: Account) -> Session
 
         _ensure_player_removable_from_session(locked_session, ps, self_service=True)
         ps.delete()
-        return serialize_session(locked_session, viewer_player_id=player.id)
+        return serialize_session(
+            locked_session,
+            viewer_player_id=player.id,
+            is_admin=is_club_admin(account, locked_session.club),
+        )
 
 
 def remove_player_from_session_service(session: Session, player_id: int) -> None:
@@ -1018,7 +1094,8 @@ def build_payment_report(
 
         for s in sessions:
             ps = entry["by_session"].get(s.id)
-            if ps is not None and ps.games_played > 0:
+            has_payable_price = s.price is not None and s.price > Decimal("0.00")
+            if ps is not None and (ps.games_played > 0 or ps.paid or has_payable_price):
                 attended += 1
                 if not ps.paid:
                     unpaid += 1
@@ -1028,6 +1105,9 @@ def build_payment_report(
                         player_session_id=ps.id,
                         paid=ps.paid,
                         games_played=ps.games_played,
+                        payment_method=ps.payment_method,  # type: ignore[arg-type]
+                        payment_reference=ps.payment_reference,
+                        paid_at=ps.paid_at,
                     )
                 )
             else:
@@ -1040,6 +1120,8 @@ def build_payment_report(
                     )
                 )
 
+        if attended == 0:
+            continue
         if unpaid_only and unpaid == 0:
             continue
 
@@ -1060,7 +1142,13 @@ def build_payment_report(
         year=y,
         month=m,
         sessions=[
-            PaymentSessionHeaderOut(id=s.id, uuid=s.uuid, date=s.date, venue=s.venue)
+            PaymentSessionHeaderOut(
+                id=s.id,
+                uuid=s.uuid,
+                date=s.date,
+                venue=s.venue,
+                price=s.price,
+            )
             for s in sessions
         ],
         players=player_rows,

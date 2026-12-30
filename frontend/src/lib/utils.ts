@@ -23,3 +23,10 @@ export function getTodayLocalIsoDate(): string {
   const day = String(now.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
 }
+
+export function formatGbp(raw?: string | number | null): string | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const num = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(num)) return null;
+  return `£${num.toFixed(2)}`;
+}

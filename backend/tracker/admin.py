@@ -6,6 +6,7 @@ from .models import (
     Match,
     MatchParticipant,
     MatchTeam,
+    MonzoWebhookEvent,
     Pair,
     Player,
     PlayerSession,
@@ -30,6 +31,7 @@ class SessionAdmin(admin.ModelAdmin):
         "date",
         "start_time",
         "venue",
+        "price",
         "active",
         "signup_open",
         "max_players",
@@ -42,8 +44,34 @@ class SessionAdmin(admin.ModelAdmin):
 
 @admin.register(PlayerSession)
 class PlayerSessionAdmin(admin.ModelAdmin):
-    list_display = ("session", "player", "games_played", "games_skipped", "pause", "paid")
-    list_filter = ("session__club", "pause", "paid")
+    list_display = (
+        "session",
+        "player",
+        "games_played",
+        "games_skipped",
+        "pause",
+        "paid",
+        "payment_method",
+        "payment_reference",
+    )
+    list_filter = ("session__club", "pause", "paid", "payment_method")
+    search_fields = ("player__name", "payment_reference", "monzo_transaction_id")
+
+
+@admin.register(MonzoWebhookEvent)
+class MonzoWebhookEventAdmin(admin.ModelAdmin):
+    list_display = (
+        "club",
+        "status",
+        "event_type",
+        "amount_pence",
+        "currency",
+        "monzo_transaction_id",
+        "received_at",
+    )
+    list_filter = ("club", "status", "event_type")
+    search_fields = ("monzo_transaction_id", "reference_text", "detail")
+    readonly_fields = ("received_at",)
 
 
 @admin.register(Court)

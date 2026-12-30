@@ -21,6 +21,13 @@ class ClubSettingsOut(Schema):
     played_against_weight: int
     gender_weight: int
     skill_difference_weight: int
+    monzo_payments_enabled: bool = False
+    monzo_username: str = ""
+    default_session_price: Decimal | None = None
+    monzo_webhook_url: str | None = None
+    monzo_account_id: str = ""
+    monzo_webhook_id: str = ""
+    monzo_last_webhook_at: datetime | None = None
 
 
 class ClubSettingsUpdateIn(Schema):
@@ -34,6 +41,47 @@ class ClubSettingsUpdateIn(Schema):
     played_against_weight: int | None = None
     gender_weight: int | None = None
     skill_difference_weight: int | None = None
+    monzo_payments_enabled: bool | None = None
+    monzo_username: str | None = None
+    default_session_price: Decimal | float | int | str | None = None
+    clear_default_session_price: bool = False
+    monzo_account_id: str | None = None
+
+
+class MonzoWebhookRegisterIn(Schema):
+    access_token: str
+    account_id: str | None = None
+
+
+class MonzoWebhookRegisterOut(Schema):
+    webhook_id: str
+    account_id: str
+    webhook_url: str
+    already_registered: bool = False
+
+
+class MonzoWebhookDisconnectIn(Schema):
+    access_token: str | None = None
+    rotate_secret: bool = True
+
+
+class MonzoWebhookEventOut(Schema):
+    id: int
+    event_type: str
+    monzo_transaction_id: str
+    amount_pence: int | None = None
+    currency: str
+    reference_text: str
+    status: str
+    detail: str
+    matched_player_name: str | None = None
+    received_at: datetime
+
+
+class MonzoWebhookReceiveOut(Schema):
+    status: str
+    detail: str
+    duplicate: bool = False
 
 
 class PlayerOut(Schema):
@@ -135,6 +183,20 @@ class SessionSignedUpPlayerOut(Schema):
     player_id: int
     name: str
     gender: Literal["M", "F"]
+    player_session_id: int | None = None
+    paid: bool | None = None
+    payment_method: Literal["", "manual", "monzo"] | None = None
+
+
+class SessionViewerPaymentOut(Schema):
+    player_session_id: int
+    amount: Decimal
+    currency: str = "GBP"
+    status: Literal["pending", "paid"]
+    payment_reference: str
+    monzo_me_url: str | None = None
+    payment_method: Literal["", "manual", "monzo"] = ""
+    paid_at: datetime | None = None
 
 
 class SessionOut(Schema):
@@ -149,10 +211,14 @@ class SessionOut(Schema):
     status: Literal["live", "upcoming", "past"]
     signup_open: bool = True
     max_players: int | None = None
+    price: Decimal | None = None
+    monzo_payments_enabled: bool = False
+    monzo_webhook_connected: bool = False
     max_courts: int
     player_count: int = 0
     match_count: int = 0
     is_signed_up: bool = False
+    viewer_payment: SessionViewerPaymentOut | None = None
     signed_up_players: list[SessionSignedUpPlayerOut] = []
 
 
@@ -163,6 +229,7 @@ class SessionCreateIn(Schema):
     active: bool = True
     signup_open: bool = True
     max_players: int | None = None
+    price: Decimal | float | int | str | None = None
     initial_courts: int = 0
     save_venue: bool = False
 
@@ -176,6 +243,8 @@ class SessionUpdateIn(Schema):
     signup_open: bool | None = None
     max_players: int | None = None
     clear_max_players: bool = False
+    price: Decimal | float | int | str | None = None
+    clear_price: bool = False
     save_venue: bool = False
 
 
@@ -344,6 +413,7 @@ class PaymentSessionHeaderOut(Schema):
     uuid: UUID
     date: date
     venue: str
+    price: Decimal | None = None
 
 
 class PaymentCellOut(Schema):
@@ -351,6 +421,9 @@ class PaymentCellOut(Schema):
     player_session_id: int | None
     paid: bool
     games_played: int
+    payment_method: Literal["", "manual", "monzo"] = ""
+    payment_reference: str | None = None
+    paid_at: datetime | None = None
 
 
 class PaymentPlayerRowOut(Schema):
@@ -372,3 +445,5 @@ class PaymentReportOut(Schema):
 class TogglePaymentOut(Schema):
     player_session_id: int
     paid: bool
+    payment_method: Literal["", "manual", "monzo"] = ""
+    paid_at: datetime | None = None

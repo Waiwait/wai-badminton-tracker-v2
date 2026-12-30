@@ -80,6 +80,14 @@ class Session(models.Model):
         blank=True,
         validators=[MinValueValidator(1), MaxValueValidator(500)],
     )
+    price = models.DecimalField(
+        max_digits=7,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("9999.99"))],
+        help_text="Optional session price in GBP (defaults from club settings when enabled).",
+    )
     ended_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -117,6 +125,10 @@ class Session(models.Model):
 
 
 class PlayerSession(models.Model):
+    class PaymentMethod(models.TextChoices):
+        MANUAL = "manual", "Manual"
+        MONZO = "monzo", "Monzo"
+
     session = models.ForeignKey(
         Session,
         on_delete=models.CASCADE,
@@ -131,6 +143,27 @@ class PlayerSession(models.Model):
     games_skipped = models.PositiveIntegerField(default=0)
     pause = models.BooleanField(default=False)
     paid = models.BooleanField(default=False)
+    payment_reference = models.CharField(
+        max_length=32,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Unique payment reference embedded in Monzo.me links and matched by webhooks.",
+    )
+    paid_at = models.DateTimeField(null=True, blank=True)
+    payment_method = models.CharField(
+        max_length=16,
+        choices=PaymentMethod.choices,
+        blank=True,
+        default="",
+    )
+    monzo_transaction_id = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+        db_index=True,
+    )
 
     class Meta:
         constraints = [
@@ -305,3 +338,56 @@ class GenderPair(models.Model):
 
     def __str__(self) -> str:
         return f"{self.player_session.player.name} & {self.get_gender_display()}"
+
+
+class MonzoWebhookEvent(models.Model):
+    class Status(models.TextChoices):
+        MATCHED = "matched", "Matched"
+        ALREADY_PAID = "already_paid", "Already paid"
+        AMOUNT_MISMATCH = "amount_mismatch", "Amount mismatch"
+        UNMATCHED = "unmatched", "Unmatched"
+        IGNORED = "ignored", "Ignored"
+
+    club = models.ForeignKey(
+        "accounts.Club",
+        on_delete=models.CASCADE,
+        related_name="monzo_webhook_events",
+    )
+    event_type = models.CharField(max_length=64, blank=True, default="")
+    monzo_transaction_id = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+        db_index=True,
+    )
+    monzo_account_id = models.CharField(max_length=64, blank=True, default="")
+    amount_pence = models.IntegerField(null=True, blank=True)
+    currency = models.CharField(max_length=8, blank=True, default="")
+    reference_text = models.TextField(blank=True, default="")
+    matched_player_session = models.ForeignKey(
+        PlayerSession,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="monzo_webhook_events",
+    )
+    status = models.CharField(
+        max_length=24,
+        choices=Status.choices,
+        default=Status.IGNORED,
+    )
+    detail = models.CharField(max_length=255, blank=True, default="")
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-received_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["club", "monzo_transaction_id"],
+                condition=~Q(monzo_transaction_id=""),
+                name="unique_monzo_tx_per_club",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"MonzoWebhookEvent({self.club.slug}, {self.status}, {self.monzo_transaction_id})"

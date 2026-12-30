@@ -9,7 +9,7 @@ import type { PaymentReport } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
-import { cn } from "@/lib/utils";
+import { cn, formatGbp } from "@/lib/utils";
 
 function formatMonthLabel(year: number, month: number): string {
   return new Date(year, month - 1, 1).toLocaleDateString(undefined, {
@@ -55,7 +55,11 @@ export function PaymentsPage() {
               if (cell.player_session_id !== playerSessionId) return cell;
               const nextPaid = !cell.paid;
               deltaUnpaid = nextPaid ? -1 : 1;
-              return { ...cell, paid: nextPaid };
+              return {
+                ...cell,
+                paid: nextPaid,
+                payment_method: nextPaid ? ("manual" as const) : ("" as const),
+              };
             });
             return {
               ...row,
@@ -75,6 +79,8 @@ export function PaymentsPage() {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["session"] });
     },
   });
 
@@ -155,7 +161,8 @@ export function PaymentsPage() {
               {unpaidOnly ? "No unpaid sessions this month" : "No attended sessions this month"}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Players appear automatically once they complete at least one game in a session.
+              Players appear automatically once they sign up for a priced session or complete at
+              least one game.
             </p>
           </div>
         ) : (
@@ -166,15 +173,24 @@ export function PaymentsPage() {
                   <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-left min-w-44">
                     Player
                   </th>
-                  {report.sessions.map((s) => (
-                    <th
-                      key={s.id}
-                      className="px-3 py-3 text-center whitespace-nowrap min-w-24"
-                      title={s.venue}
-                    >
-                      {formatDayShort(s.date)}
-                    </th>
-                  ))}
+                  {report.sessions.map((s) => {
+                    const priceLabel =
+                      s.price && Number(s.price) > 0 ? formatGbp(s.price) : null;
+                    return (
+                      <th
+                        key={s.id}
+                        className="px-3 py-3 text-center whitespace-nowrap min-w-24"
+                        title={priceLabel ? `${s.venue} (${priceLabel})` : s.venue}
+                      >
+                        <div>{formatDayShort(s.date)}</div>
+                        {priceLabel && (
+                          <div className="text-[10px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">
+                            {priceLabel}
+                          </div>
+                        )}
+                      </th>
+                    );
+                  })}
                   <th className="px-4 py-3 text-right whitespace-nowrap">Unpaid</th>
                 </tr>
               </thead>
@@ -188,34 +204,65 @@ export function PaymentsPage() {
                       {row.name}
                     </td>
 
-                    {row.cells.map((cell) => (
-                      <td key={cell.session_id} className="px-3 py-3 text-center">
-                        {cell.player_session_id ? (
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              role="checkbox"
-                              aria-checked={cell.paid}
-                              aria-label={`Mark ${row.name} ${cell.paid ? "unpaid" : "paid"}`}
-                              onClick={() => toggleMutation.mutate(cell.player_session_id!)}
-                              className={cn(
-                                "inline-flex h-6 w-6 items-center justify-center rounded-lg border transition-all cursor-pointer",
-                                cell.paid
-                                  ? "border-brand-700 bg-brand-700 dark:border-brand-500 dark:bg-brand-600 text-white shadow-2xs"
-                                  : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-transparent hover:border-brand-500 dark:hover:border-brand-400"
+                    {row.cells.map((cell) => {
+                      const cellTooltipParts: string[] = [];
+                      if (cell.payment_reference) {
+                        cellTooltipParts.push(`Ref: ${cell.payment_reference}`);
+                      }
+                      if (cell.paid) {
+                        cellTooltipParts.push(
+                          cell.payment_method === "monzo"
+                            ? "Confirmed via Monzo"
+                            : "Marked paid manually"
+                        );
+                      } else if (cell.player_session_id) {
+                        cellTooltipParts.push("Payment pending");
+                      }
+                      const cellTitle = cellTooltipParts.join(" · ") || undefined;
+
+                      return (
+                        <td
+                          key={cell.session_id}
+                          className="px-3 py-3 text-center"
+                          title={cellTitle}
+                        >
+                          {cell.player_session_id ? (
+                            <div className="inline-flex flex-col items-center gap-0.5">
+                              <div className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  role="checkbox"
+                                  aria-checked={cell.paid}
+                                  aria-label={`Mark ${row.name} ${cell.paid ? "unpaid" : "paid"}`}
+                                  onClick={() => toggleMutation.mutate(cell.player_session_id!)}
+                                  className={cn(
+                                    "inline-flex h-6 w-6 items-center justify-center rounded-lg border transition-all cursor-pointer",
+                                    cell.paid
+                                      ? "border-brand-700 bg-brand-700 dark:border-brand-500 dark:bg-brand-600 text-white shadow-2xs"
+                                      : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-transparent hover:border-brand-500 dark:hover:border-brand-400"
+                                  )}
+                                >
+                                  <Check className="h-3.5 w-3.5 stroke-[3]" />
+                                </button>
+                                <span
+                                  className="text-xs text-slate-400 dark:text-slate-500 tabular-nums w-4 text-left"
+                                  title="Games played"
+                                >
+                                  {cell.games_played}
+                                </span>
+                              </div>
+                              {cell.paid && cell.payment_method === "monzo" && (
+                                <span className="text-[10px] font-medium text-brand-700 dark:text-brand-300">
+                                  Monzo
+                                </span>
                               )}
-                            >
-                              <Check className="h-3.5 w-3.5 stroke-[3]" />
-                            </button>
-                            <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums w-4 text-left">
-                              {cell.games_played}
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="text-slate-300 dark:text-slate-700">—</span>
-                        )}
-                      </td>
-                    ))}
+                            </div>
+                          ) : (
+                            <span className="text-slate-300 dark:text-slate-700">—</span>
+                          )}
+                        </td>
+                      );
+                    })}
 
                     <td className="px-4 py-3 text-right tabular-nums">
                       {row.unpaid_sessions > 0 ? (
