@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -151,6 +153,50 @@ class Club(models.Model):
     skill_difference_weight = models.PositiveIntegerField(
         default=3,
         help_text="Intra-team skill gap penalty weight",
+    )
+
+    # Optional Monzo.me & webhook session payment settings
+    monzo_payments_enabled = models.BooleanField(
+        default=False,
+        help_text="Enable Monzo.me payment links and session pricing for sign-ups.",
+    )
+    monzo_username = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="Monzo.me username (the path segment after monzo.me/).",
+    )
+    default_session_price = models.DecimalField(
+        max_digits=7,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("9999.99"))],
+        help_text="Default session price in GBP when Monzo payments are enabled.",
+    )
+    monzo_webhook_secret = models.CharField(
+        max_length=64,
+        unique=True,
+        null=True,
+        blank=True,
+        help_text="Per-club secret token embedded in the central Monzo webhook URL.",
+    )
+    monzo_account_id = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        help_text="Optional Monzo account ID (acc_...) to match incoming webhook transactions.",
+    )
+    monzo_webhook_id = models.CharField(
+        max_length=64,
+        blank=True,
+        default="",
+        help_text="Monzo webhook ID when registered through the Monzo Developer API.",
+    )
+    monzo_last_webhook_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Timestamp of the most recent Monzo webhook event received for this club.",
     )
 
     created_at = models.DateTimeField(auto_now_add=True)

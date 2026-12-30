@@ -32,11 +32,12 @@ import {
   updateClubSession,
 } from "@/api/tracker";
 import type { Court, UpcomingMatch } from "@/api/types";
+import { SessionPaymentBanner } from "@/components/SessionPaymentBanner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useToast } from "@/components/ui/Toast";
-import { cn, formatSessionDate } from "@/lib/utils";
+import { cn, formatGbp, formatSessionDate } from "@/lib/utils";
 import { AddSessionPlayersModal } from "./AddSessionPlayersModal";
 import { AdminControlsPanel } from "./AdminControlsPanel";
 import { CourtCard } from "./CourtCard";
@@ -164,9 +165,15 @@ export function LiveSessionPage() {
 
   const signUpMutation = useMutation({
     mutationFn: () => signUpForSession(uuid),
-    onSuccess: () => {
+    onSuccess: (updated) => {
       invalidate();
-      notify("Signed up! You're on the session roster.");
+      queryClient.invalidateQueries({ queryKey: ["club", updated.club_slug, "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["club", updated.club_slug, "payments"] });
+      notify(
+        updated.viewer_payment?.status === "pending"
+          ? "Signed up! Use the Monzo.me link below to pay."
+          : "Signed up! You're on the session roster."
+      );
     },
     onError: (err) =>
       notify(err instanceof ApiError ? err.message : "Could not sign up", "error"),
@@ -174,8 +181,10 @@ export function LiveSessionPage() {
 
   const cancelSignUpMutation = useMutation({
     mutationFn: () => cancelSessionSignup(uuid),
-    onSuccess: () => {
+    onSuccess: (updated) => {
       invalidate();
+      queryClient.invalidateQueries({ queryKey: ["club", updated.club_slug, "sessions"] });
+      queryClient.invalidateQueries({ queryKey: ["club", updated.club_slug, "payments"] });
       notify("Sign-up cancelled");
     },
     onError: (err) =>
@@ -227,6 +236,9 @@ export function LiveSessionPage() {
   const playerCount = session.player_count ?? state.waiting_players.length;
   const isFull = session.max_players != null && playerCount >= session.max_players;
   const formattedStartTime = session.start_time ? session.start_time.slice(0, 5) : null;
+  const formattedPrice =
+    session.price && Number(session.price) > 0 ? formatGbp(session.price) : null;
+  const viewerPaid = session.viewer_payment?.status === "paid";
 
   const upcomingBySlot = new Map<number, UpcomingMatch>();
   for (const up of state.upcoming_matches) {
@@ -289,6 +301,7 @@ export function LiveSessionPage() {
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {session.venue} · {formatSessionDate(session.date)}
                 {formattedStartTime ? ` · ${formattedStartTime}` : ""}
+                {formattedPrice ? ` · ${formattedPrice}` : ""}
               </p>
             </div>
           </div>
@@ -344,6 +357,7 @@ export function LiveSessionPage() {
               <p className="font-medium">
                 Scheduled session · {session.date}
                 {formattedStartTime ? ` at ${formattedStartTime}` : ""}
+                {formattedPrice ? ` · ${formattedPrice}` : ""}
               </p>
               <p className="text-xs text-sky-800/80 dark:text-sky-200/80">
                 {playerCount}
@@ -358,9 +372,14 @@ export function LiveSessionPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={!isSignupOpen}
+                      disabled={!isSignupOpen || viewerPaid}
                       loading={cancelSignUpMutation.isPending}
                       onClick={() => cancelSignUpMutation.mutate()}
+                      title={
+                        viewerPaid
+                          ? "You've already paid for this session. Ask a club admin to make changes."
+                          : undefined
+                      }
                     >
                       <UserMinus className="h-3.5 w-3.5" />
                       Cancel sign-up
@@ -390,6 +409,15 @@ export function LiveSessionPage() {
               )}
             </div>
           </div>
+        )}
+
+        {session.viewer_payment && (
+          <SessionPaymentBanner
+            payment={session.viewer_payment}
+            webhookConnected={Boolean(session.monzo_webhook_connected)}
+            onRefresh={() => refetch()}
+            refreshing={isFetching}
+          />
         )}
 
         {sessionStatus === "past" && (

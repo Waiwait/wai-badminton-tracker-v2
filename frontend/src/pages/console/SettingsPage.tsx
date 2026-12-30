@@ -2,23 +2,39 @@ import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUp,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  CreditCard,
+  Link2,
   MapPin,
   Plus,
+  RefreshCw,
   Save,
   SlidersHorizontal,
   Trash2,
+  Unlink,
+  Webhook,
 } from "lucide-react";
 import { useParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
-import { getClubSettings, updateClubSettings } from "@/api/tracker";
+import {
+  disconnectMonzoWebhook,
+  getClubSettings,
+  listMonzoWebhookEvents,
+  registerMonzoWebhook,
+  rotateMonzoWebhookSecret,
+  updateClubSettings,
+} from "@/api/tracker";
 import type { ClubSettings } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
+import { formatGbp } from "@/lib/utils";
 
 type WeightKey =
   | "games_played_weight"
@@ -27,6 +43,22 @@ type WeightKey =
   | "played_against_weight"
   | "gender_weight"
   | "skill_difference_weight";
+
+interface SettingsFormState {
+  name: string;
+  max_courts: number;
+  venues: string[];
+  games_played_weight: number;
+  fairness_weight: number;
+  played_with_weight: number;
+  played_against_weight: number;
+  gender_weight: number;
+  skill_difference_weight: number;
+  monzo_payments_enabled: boolean;
+  monzo_username: string;
+  default_session_price: string;
+  monzo_account_id: string;
+}
 
 const WEIGHT_FIELDS: { key: WeightKey; label: string; description: string }[] = [
   {
@@ -100,6 +132,42 @@ const PRESETS: { name: string; subtitle: string; weights: Record<WeightKey, numb
   },
 ];
 
+function settingsToForm(settings: ClubSettings): SettingsFormState {
+  return {
+    name: settings.name,
+    max_courts: settings.max_courts,
+    venues: settings.venues ?? [],
+    games_played_weight: settings.games_played_weight,
+    fairness_weight: settings.fairness_weight,
+    played_with_weight: settings.played_with_weight,
+    played_against_weight: settings.played_against_weight,
+    gender_weight: settings.gender_weight,
+    skill_difference_weight: settings.skill_difference_weight,
+    monzo_payments_enabled: Boolean(settings.monzo_payments_enabled),
+    monzo_username: settings.monzo_username ?? "",
+    default_session_price: settings.default_session_price ?? "",
+    monzo_account_id: settings.monzo_account_id ?? "",
+  };
+}
+
+function formatEventStatus(status: string): {
+  label: string;
+  tone: "brand" | "amber" | "rose" | "sky" | "neutral";
+} {
+  switch (status) {
+    case "matched":
+      return { label: "Matched", tone: "brand" };
+    case "already_paid":
+      return { label: "Already paid", tone: "sky" };
+    case "amount_mismatch":
+      return { label: "Amount mismatch", tone: "rose" };
+    case "unmatched":
+      return { label: "Unmatched", tone: "amber" };
+    default:
+      return { label: "Ignored", tone: "neutral" };
+  }
+}
+
 export function SettingsPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const queryClient = useQueryClient();
@@ -111,38 +179,111 @@ export function SettingsPage() {
     queryFn: () => getClubSettings(slug),
   });
 
-  const [form, setForm] = useState<Omit<ClubSettings, "id" | "slug" | "timezone"> | null>(null);
+  const [form, setForm] = useState<SettingsFormState | null>(null);
   const [newVenue, setNewVenue] = useState("");
   const [venueError, setVenueError] = useState("");
 
+  // Optional Monzo Developer API registration UI state (token is never persisted)
+  const [monzoApiToken, setMonzoApiToken] = useState("");
+  const [monzoApiAccountId, setMonzoApiAccountId] = useState("");
+  const [showManualWebhookHelp, setShowManualWebhookHelp] = useState(false);
+  const [showWebhookEvents, setShowWebhookEvents] = useState(false);
+
+  const {
+    data: webhookEvents = [],
+    isFetching: eventsFetching,
+    refetch: refetchWebhookEvents,
+  } = useQuery({
+    queryKey: ["club", slug, "monzo", "events"],
+    queryFn: () => listMonzoWebhookEvents(slug, 15),
+    enabled: showWebhookEvents && Boolean(settings?.monzo_payments_enabled),
+  });
+
   useEffect(() => {
     if (settings) {
-      setForm({
-        name: settings.name,
-        max_courts: settings.max_courts,
-        venues: settings.venues ?? [],
-        games_played_weight: settings.games_played_weight,
-        fairness_weight: settings.fairness_weight,
-        played_with_weight: settings.played_with_weight,
-        played_against_weight: settings.played_against_weight,
-        gender_weight: settings.gender_weight,
-        skill_difference_weight: settings.skill_difference_weight,
-      });
+      setForm(settingsToForm(settings));
+      setMonzoApiAccountId(settings.monzo_account_id ?? "");
     }
   }, [settings]);
 
   const saveMutation = useMutation({
     mutationFn: () => {
       if (!form) throw new Error("Missing settings");
-      return updateClubSettings(slug, form);
+      const trimmedPrice = form.default_session_price.trim();
+      return updateClubSettings(slug, {
+        name: form.name,
+        max_courts: form.max_courts,
+        venues: form.venues,
+        games_played_weight: form.games_played_weight,
+        fairness_weight: form.fairness_weight,
+        played_with_weight: form.played_with_weight,
+        played_against_weight: form.played_against_weight,
+        gender_weight: form.gender_weight,
+        skill_difference_weight: form.skill_difference_weight,
+        monzo_payments_enabled: form.monzo_payments_enabled,
+        monzo_username: form.monzo_username,
+        default_session_price: trimmedPrice ? trimmedPrice : undefined,
+        clear_default_session_price: !trimmedPrice,
+        monzo_account_id: form.monzo_account_id,
+      });
     },
     onSuccess: async (updated) => {
       queryClient.setQueryData(["club", slug, "settings"], updated);
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "sessions"] });
       await refreshUser();
       notify("Club settings saved");
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.message : "Could not save settings", "error");
+    },
+  });
+
+  const rotateSecretMutation = useMutation({
+    mutationFn: () => rotateMonzoWebhookSecret(slug),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["club", slug, "settings"], updated);
+      notify("Webhook URL regenerated — re-register it in Monzo if previously connected");
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not regenerate webhook URL", "error");
+    },
+  });
+
+  const registerWebhookMutation = useMutation({
+    mutationFn: () =>
+      registerMonzoWebhook(slug, {
+        access_token: monzoApiToken.trim(),
+        account_id: monzoApiAccountId.trim() || undefined,
+      }),
+    onSuccess: (res) => {
+      setMonzoApiToken("");
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "settings"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "sessions"] });
+      notify(
+        res.already_registered
+          ? "Webhook was already registered on this Monzo account"
+          : "Monzo webhook registered successfully"
+      );
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not register Monzo webhook", "error");
+    },
+  });
+
+  const disconnectWebhookMutation = useMutation({
+    mutationFn: () =>
+      disconnectMonzoWebhook(slug, {
+        access_token: monzoApiToken.trim() || undefined,
+        rotate_secret: true,
+      }),
+    onSuccess: (updated) => {
+      setMonzoApiToken("");
+      queryClient.setQueryData(["club", slug, "settings"], updated);
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "sessions"] });
+      notify("Monzo webhook disconnected");
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not disconnect webhook", "error");
     },
   });
 
@@ -200,13 +341,25 @@ export function SettingsPage() {
     );
   }
 
+  const webhookUrl = settings?.monzo_webhook_url ?? null;
+  const webhookConnected = Boolean(settings?.monzo_webhook_id || settings?.monzo_last_webhook_at);
+  const cleanedPreviewUser = form.monzo_username
+    .trim()
+    .replace(/^https?:\/\/(www\.)?monzo\.me\//i, "")
+    .replace(/^@/, "")
+    .split(/[/?#]/)[0];
+  const previewPrice = form.default_session_price.trim()
+    ? Number(form.default_session_price).toFixed(2)
+    : "8.00";
+
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Club Settings</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Configure your club details, saved session locations, and matchmaking weights.
+            Configure your club details, saved session locations, optional Monzo payments, and
+            matchmaking weights.
           </p>
         </div>
 
@@ -357,6 +510,341 @@ export function SettingsPage() {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+      </section>
+
+      {/* Monzo.me Session Payments (Optional) */}
+      <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
+              <CreditCard className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Monzo.me session payments
+                </h2>
+                <Badge tone={form.monzo_payments_enabled ? "brand" : "neutral"}>
+                  {form.monzo_payments_enabled ? "Enabled" : "Optional · Off"}
+                </Badge>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Give signed-up members a pre-filled Monzo.me payment link with a unique reference,
+                and optionally auto-confirm payments via Monzo webhooks.
+              </p>
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer select-none shrink-0">
+            <input
+              type="checkbox"
+              name="monzo_payments_enabled"
+              checked={form.monzo_payments_enabled}
+              onChange={(e) =>
+                setForm({ ...form, monzo_payments_enabled: e.target.checked })
+              }
+              className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-400 cursor-pointer"
+            />
+            <span>Enable Monzo payments</span>
+          </label>
+        </div>
+
+        {form.monzo_payments_enabled && (
+          <div className="space-y-5 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Input
+                label="Monzo.me username"
+                name="monzo_username"
+                value={form.monzo_username}
+                onChange={(e) => setForm({ ...form, monzo_username: e.target.value })}
+                placeholder="e.g. londonbadminton"
+                hint={
+                  cleanedPreviewUser
+                    ? `Link preview: https://monzo.me/${cleanedPreviewUser}/${previewPrice}?d=BMT-XXXXXX`
+                    : "The username after monzo.me/ (you can also paste your full monzo.me link)."
+                }
+                required={form.monzo_payments_enabled}
+              />
+
+              <Input
+                label="Default session price (£ GBP)"
+                name="default_session_price"
+                type="number"
+                min={0}
+                max={9999.99}
+                step="0.01"
+                placeholder="e.g. 8.00"
+                value={form.default_session_price}
+                onChange={(e) =>
+                  setForm({ ...form, default_session_price: e.target.value })
+                }
+                hint="Pre-filled whenever you create a new session (can be changed per session)."
+              />
+            </div>
+
+            {/* Optional Central Webhook & Monzo Developer API */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <Webhook className="h-4 w-4 mt-0.5 shrink-0 text-brand-700 dark:text-brand-300" />
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        Automatic confirmation via Monzo webhook
+                      </h3>
+                      {webhookConnected ? (
+                        <Badge tone="brand">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Webhook connected
+                        </Badge>
+                      ) : (
+                        <Badge tone="neutral">Optional</Badge>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Each club connects its own Monzo Developer account to this club&apos;s
+                      unique webhook URL. Matching payments automatically mark the player as paid
+                      (you can also always mark players paid manually on the Payments page).
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {!webhookUrl ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 rounded-lg bg-white/70 dark:bg-slate-900/60 border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2.5">
+                  Save your changes above to generate this club&apos;s private webhook URL.
+                </p>
+              ) : (
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Club webhook URL (central receiver)
+                    </label>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                      <div className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
+                        {webhookUrl}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(webhookUrl);
+                            notify("Webhook URL copied");
+                          }}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          Copy URL
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          loading={rotateSecretMutation.isPending}
+                          onClick={() => rotateSecretMutation.mutate()}
+                          title="Generate a new secret webhook URL (invalidates the old URL)"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Rotate
+                        </Button>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Keep this URL private — Monzo does not sign webhooks, so the secret path
+                      authenticates events for your club.
+                      {settings?.monzo_last_webhook_at && (
+                        <>
+                          {" "}
+                          Last event received:{" "}
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            {new Date(settings.monzo_last_webhook_at).toLocaleString()}
+                          </span>
+                          .
+                        </>
+                      )}
+                    </p>
+                  </div>
+
+                  {/* Optional one-click registration via Monzo Developer API */}
+                  <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-surface p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          Register with Monzo Developer API
+                        </h4>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Paste a temporary access token from{" "}
+                          <span className="font-mono">developers.monzo.com</span> to register
+                          automatically. Your token is used once and never stored.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Input
+                        label="One-time Monzo access token"
+                        name="monzo_access_token"
+                        type="password"
+                        autoComplete="off"
+                        value={monzoApiToken}
+                        onChange={(e) => setMonzoApiToken(e.target.value)}
+                        placeholder="eyJhbGciOi..."
+                      />
+                      <Input
+                        label="Monzo Account ID (optional)"
+                        name="monzo_account_id"
+                        value={monzoApiAccountId}
+                        onChange={(e) => {
+                          setMonzoApiAccountId(e.target.value);
+                          setForm({ ...form, monzo_account_id: e.target.value });
+                        }}
+                        placeholder="acc_0000... (auto-detected if blank)"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        disabled={!monzoApiToken.trim()}
+                        loading={registerWebhookMutation.isPending}
+                        onClick={() => registerWebhookMutation.mutate()}
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                        Register webhook with Monzo
+                      </Button>
+
+                      {webhookConnected && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          loading={disconnectWebhookMutation.isPending}
+                          onClick={() => disconnectWebhookMutation.mutate()}
+                          className="text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                        >
+                          <Unlink className="h-3.5 w-3.5" />
+                          Disconnect webhook
+                        </Button>
+                      )}
+
+                      {settings?.monzo_webhook_id && (
+                        <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                          ID: {settings.monzo_webhook_id}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Collapsible manual instructions & recent events */}
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowManualWebhookHelp((v) => !v)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:underline dark:text-brand-300 cursor-pointer"
+                    >
+                      {showManualWebhookHelp ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                      Manual registration (curl)
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowWebhookEvents((v) => !v)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      {showWebhookEvents ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                      Recent webhook events
+                    </button>
+                  </div>
+
+                  {showManualWebhookHelp && (
+                    <pre className="rounded-xl bg-slate-900 text-slate-100 p-3 text-[11px] font-mono overflow-x-auto leading-relaxed">
+{`curl -X POST "https://api.monzo.com/webhooks" \\
+  -H "Authorization: Bearer $MONZO_ACCESS_TOKEN" \\
+  -d "account_id=$MONZO_ACCOUNT_ID" \\
+  -d "url=${webhookUrl}"`}
+                    </pre>
+                  )}
+
+                  {showWebhookEvents && (
+                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-surface p-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Recent webhook deliveries
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => refetchWebhookEvents()}
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${eventsFetching ? "animate-spin" : ""}`}
+                          />
+                          Refresh
+                        </Button>
+                      </div>
+
+                      {webhookEvents.length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 py-2 text-center">
+                          No webhook events received yet.
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
+                          {webhookEvents.map((ev) => {
+                            const statusMeta = formatEventStatus(ev.status);
+                            const amountLabel =
+                              ev.amount_pence != null
+                                ? formatGbp(ev.amount_pence / 100)
+                                : null;
+                            return (
+                              <div
+                                key={ev.id}
+                                className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs"
+                              >
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge tone={statusMeta.tone}>{statusMeta.label}</Badge>
+                                    {amountLabel && (
+                                      <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                                        {amountLabel}
+                                      </span>
+                                    )}
+                                    {ev.matched_player_name && (
+                                      <span className="text-slate-600 dark:text-slate-300">
+                                        · {ev.matched_player_name}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    {ev.detail}
+                                  </p>
+                                </div>
+                                <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                                  {new Date(ev.received_at).toLocaleString()}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </section>

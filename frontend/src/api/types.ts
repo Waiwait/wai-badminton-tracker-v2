@@ -81,6 +81,8 @@ export interface ClubMemberAdmin {
   linked_player: LinkedPlayer | null;
 }
 
+export type PaymentMethod = "" | "manual" | "monzo";
+
 export interface ClubSettings {
   id: number;
   name: string;
@@ -94,6 +96,33 @@ export interface ClubSettings {
   played_against_weight: number;
   gender_weight: number;
   skill_difference_weight: number;
+  monzo_payments_enabled?: boolean;
+  monzo_username?: string;
+  default_session_price?: string | null;
+  monzo_webhook_url?: string | null;
+  monzo_account_id?: string;
+  monzo_webhook_id?: string;
+  monzo_last_webhook_at?: string | null;
+}
+
+export interface MonzoWebhookRegisterResult {
+  webhook_id: string;
+  account_id: string;
+  webhook_url: string;
+  already_registered: boolean;
+}
+
+export interface MonzoWebhookEvent {
+  id: number;
+  event_type: string;
+  monzo_transaction_id: string;
+  amount_pence: number | null;
+  currency: string;
+  reference_text: string;
+  status: "matched" | "already_paid" | "amount_mismatch" | "unmatched" | "ignored" | string;
+  detail: string;
+  matched_player_name: string | null;
+  received_at: string;
 }
 
 export interface Player {
@@ -167,6 +196,20 @@ export interface SessionSignedUpPlayer {
   player_id: number;
   name: string;
   gender: Gender;
+  player_session_id?: number | null;
+  paid?: boolean | null;
+  payment_method?: PaymentMethod | null;
+}
+
+export interface SessionViewerPayment {
+  player_session_id: number;
+  amount: string;
+  currency: string;
+  status: "pending" | "paid";
+  payment_reference: string;
+  monzo_me_url: string | null;
+  payment_method: PaymentMethod;
+  paid_at: string | null;
 }
 
 export interface SessionInfo {
@@ -181,10 +224,14 @@ export interface SessionInfo {
   status?: SessionStatus;
   signup_open?: boolean;
   max_players?: number | null;
+  price?: string | null;
+  monzo_payments_enabled?: boolean;
+  monzo_webhook_connected?: boolean;
   max_courts: number;
   player_count?: number;
   match_count?: number;
   is_signed_up?: boolean;
+  viewer_payment?: SessionViewerPayment | null;
   signed_up_players?: SessionSignedUpPlayer[];
 }
 
@@ -193,6 +240,7 @@ export interface PaymentSessionHeader {
   uuid: string;
   date: string;
   venue: string;
+  price?: string | null;
 }
 
 export interface PaymentCell {
@@ -200,6 +248,9 @@ export interface PaymentCell {
   player_session_id: number | null;
   paid: boolean;
   games_played: number;
+  payment_method?: PaymentMethod;
+  payment_reference?: string | null;
+  paid_at?: string | null;
 }
 
 export interface PaymentPlayerRow {

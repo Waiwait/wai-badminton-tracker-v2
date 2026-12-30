@@ -65,8 +65,17 @@ class EmailLoginChallengeAdmin(admin.ModelAdmin):
 
 @admin.register(Club)
 class ClubAdmin(admin.ModelAdmin):
-    list_display = ("name", "slug", "max_courts", "timezone", "created_at")
-    search_fields = ("name", "slug")
+    list_display = (
+        "name",
+        "slug",
+        "max_courts",
+        "timezone",
+        "monzo_payments_enabled",
+        "default_session_price",
+        "created_at",
+    )
+    list_filter = ("monzo_payments_enabled",)
+    search_fields = ("name", "slug", "monzo_username")
     prepopulated_fields = {"slug": ("name",)}
 
 
