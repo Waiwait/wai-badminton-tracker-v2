@@ -11,8 +11,10 @@ import {
 import { Link, NavLink, Outlet, useNavigate, useParams } from "react-router-dom";
 
 import { listClubMemberships } from "@/api/accounts";
+import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
+import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
 import { BrandMark } from "@/pages/auth/AuthPage";
@@ -20,7 +22,17 @@ import { BrandMark } from "@/pages/auth/AuthPage";
 export function ConsoleLayout() {
   const { slug = "" } = useParams<{ slug: string }>();
   const { user, adminClubs, isAdminOf, logout } = useAuth();
+  const { notify } = useToast();
   const navigate = useNavigate();
+
+  async function handleLogout() {
+    try {
+      await logout();
+      navigate("/login", { replace: true });
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not sign out", "error");
+    }
+  }
 
   const currentMembership = adminClubs.find((m) => m.club.slug === slug);
   const authorized = isAdminOf(slug);
@@ -143,10 +155,7 @@ export function ConsoleLayout() {
             </div>
             <button
               type="button"
-              onClick={async () => {
-                await logout();
-                navigate("/login", { replace: true });
-              }}
+              onClick={handleLogout}
               title="Sign out"
               aria-label="Sign out"
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
@@ -176,10 +185,7 @@ export function ConsoleLayout() {
           </Link>
           <button
             type="button"
-            onClick={async () => {
-              await logout();
-              navigate("/login", { replace: true });
-            }}
+            onClick={handleLogout}
             aria-label="Sign out"
             className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
           >

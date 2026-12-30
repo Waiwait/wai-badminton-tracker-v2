@@ -243,6 +243,165 @@ describe("App routing and console shell", () => {
     expect(screen.getAllByText("London Smash").length).toBeGreaterThan(0);
   });
 
+  it("redirects to /login when signing out from the Club Console", async () => {
+    let authenticated = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        if (!authenticated) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ detail: "Unauthorized" }), {
+              status: 401,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "owner@smash.com",
+              display_name: "Wai",
+              email_verified: true,
+              memberships: [
+                {
+                  id: 10,
+                  role: "owner",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                  },
+                  linked_player: null,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/logout")) {
+        authenticated = false;
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: "ok" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/auth-config")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ google_enabled: true, email_enabled: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships") || url.includes("/sessions")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/settings")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              name: "London Smash",
+              slug: "london-smash",
+              max_courts: 4,
+              timezone: "Europe/London",
+              games_played_weight: 25,
+              fairness_weight: 10,
+              played_with_weight: 7,
+              played_against_weight: 4,
+              gender_weight: 2,
+              skill_difference_weight: 3,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/"]);
+    expect(await screen.findByText("No active session right now")).toBeInTheDocument();
+
+    const signOutButtons = screen.getAllByRole("button", { name: "Sign out" });
+    fireEvent.click(signOutButtons[0]);
+
+    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(screen.getByLabelText("Email address")).toBeInTheDocument();
+    expect(screen.queryByText("No active session right now")).not.toBeInTheDocument();
+  });
+
+  it("redirects to /login when signing out from Onboarding even if session already expired (401)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 2,
+              email: "member@smash.com",
+              display_name: "Alex",
+              email_verified: true,
+              memberships: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/logout")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/auth-config")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ google_enabled: false, email_enabled: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/onboarding"]);
+    expect(await screen.findByText("Your clubs")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /sign out/i }));
+
+    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+  });
+
   it("renders LiveSessionPage for a shareable session link", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = typeof input === "string" ? input : input.toString();

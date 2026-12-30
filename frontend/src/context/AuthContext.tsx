@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useReducer, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { fetchMe, logout as apiLogout } from "@/api/accounts";
@@ -17,11 +17,14 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const AUTH_ME_QUERY_KEY = ["auth", "me"] as const;
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  const [, syncAuthState] = useReducer((n: number) => n + 1, 0);
 
   const { data, isLoading } = useQuery({
-    queryKey: ["auth", "me"],
+    queryKey: AUTH_ME_QUERY_KEY,
     queryFn: async () => {
       try {
         return await fetchMe();
@@ -44,17 +47,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isAdminOf = (slug: string) => adminClubs.some((m) => m.club.slug === slug);
 
   const setUser = (account: Account | null) => {
-    queryClient.setQueryData(["auth", "me"], account);
+    queryClient.setQueryData(AUTH_ME_QUERY_KEY, account);
+    syncAuthState();
   };
 
   const refreshUser = async () => {
-    await queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
+    await queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY });
   };
 
   const logout = async () => {
-    await apiLogout();
-    queryClient.clear();
-    queryClient.setQueryData(["auth", "me"], null);
+    try {
+      await apiLogout();
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) {
+        throw err;
+      }
+    }
+    await queryClient.cancelQueries();
+    queryClient.setQueryData(AUTH_ME_QUERY_KEY, null);
+    queryClient.removeQueries({
+      predicate: (query) =>
+        !(query.queryKey.length === 2 && query.queryKey[0] === "auth" && query.queryKey[1] === "me"),
+    });
+    queryClient.getMutationCache().clear();
+    syncAuthState();
   };
 
   return (
