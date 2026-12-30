@@ -624,3 +624,142 @@ def test_global_admin_panel_access_controls_and_endpoints(client):
     assert clubs_data[0]["session_count"] == 0
     assert clubs_data[0]["owners"] == ["creator@example.com"]
 
+
+@pytest.mark.django_db
+def test_brevo_http_api_email_delivery_and_error_handling(client, settings, monkeypatch):
+    settings.BREVO_API_KEY = "xkeysib-test-key"
+    settings.DEFAULT_FROM_EMAIL = "Wai Badminton Tracker <clubsender@gmail.com>"
+    settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
+
+    captured: dict = {}
+
+    class DummyResponse:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"messageId": "<abc@brevo>"}'
+
+    def fake_urlopen(req, timeout=10):
+        captured["url"] = req.full_url
+        captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return DummyResponse()
+
+    monkeypatch.setattr("accounts.auth_services.urllib_request.urlopen", fake_urlopen)
+
+    resp = post_json(client, "/api/accounts/email/request", {"email": "Player@Example.com"})
+    assert resp.status_code == 200
+    assert captured["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert captured["headers"]["api-key"] == "xkeysib-test-key"
+    assert captured["body"]["sender"] == {
+        "name": "Wai Badminton Tracker",
+        "email": "clubsender@gmail.com",
+    }
+    assert captured["body"]["to"] == [{"email": "player@example.com"}]
+    assert "textContent" in captured["body"]
+    assert "htmlContent" in captured["body"]
+
+    # Bare sender email (without display name) also parses cleanly
+    settings.DEFAULT_FROM_EMAIL = "bare-sender@gmail.com"
+    resp2 = post_json(client, "/api/accounts/email/request", {"email": "player2@example.com"})
+    assert resp2.status_code == 200
+    assert captured["body"]["sender"] == {
+        "name": "Wai Badminton Tracker",
+        "email": "bare-sender@gmail.com",
+    }
+
+    # Unconfigured localhost sender fails fast with 503 and cleans up challenge
+    settings.DEFAULT_FROM_EMAIL = "Wai Badminton Tracker <noreply@localhost>"
+    bad_sender = post_json(client, "/api/accounts/email/request", {"email": "player3@example.com"})
+    assert bad_sender.status_code == 503
+    assert not EmailLoginChallenge.objects.filter(email="player3@example.com").exists()
+
+
+@pytest.mark.django_db
+def test_emails_cannot_clash_across_case_or_providers(client, settings, monkeypatch):
+    from django.db import IntegrityError, transaction
+
+    settings.GOOGLE_CLIENT_ID = "test-google-client-id"
+    settings.GOOGLE_CLIENT_SECRET = "test-google-client-secret"
+    settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
+
+    # 1. Direct model creation normalizes email to lowercase and blocks case-insensitive duplicates
+    first = Account.objects.create(email="  MixedCase@Example.COM  ")
+    assert first.email == "mixedcase@example.com"
+
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Account.objects.create(email="MIXEDCASE@example.com")
+
+    # Even bypassing save() via raw bulk_create is blocked by the DB functional unique constraint
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Account.objects.bulk_create([Account(email="MixedCase@Example.com")])
+
+    # 2. Google login followed by passwordless email login with different casing hits the SAME account
+    start = client.get("/api/accounts/google/start")
+    state = parse_qs(urlparse(start["Location"]).query)["state"][0]
+    google_id_token = make_fake_id_token(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": "test-google-client-id",
+            "exp": int(time.time()) + 3600,
+            "sub": "sub-alice-001",
+            "email": "Alice.Player@Gmail.com",
+            "email_verified": True,
+            "name": "Alice",
+        }
+    )
+    monkeypatch.setattr(
+        "accounts.api.exchange_google_code",
+        lambda **kwargs: {"id_token": google_id_token, "access_token": "tok"},
+    )
+    cb = client.get(f"/api/accounts/google/callback?code=ok&state={state}")
+    assert cb.status_code == 302
+    google_account_id = client.get("/api/accounts/me").json()["id"]
+    client.post("/api/accounts/logout")
+
+    # Now sign in via email code using different casing
+    mail.outbox.clear()
+    req_resp = post_json(client, "/api/accounts/email/request", {"email": "ALICE.PLAYER@GMAIL.COM"})
+    assert req_resp.status_code == 200
+    code = re.search(r"\b(\d{6})\b", mail.outbox[0].subject).group(1)
+
+    verify_resp = post_json(
+        client,
+        "/api/accounts/email/verify",
+        {"email": "alice.player@gmail.com", "code": code},
+    )
+    assert verify_resp.status_code == 200
+    assert verify_resp.json()["id"] == google_account_id
+    assert Account.objects.filter(email__iexact="alice.player@gmail.com").count() == 1
+
+    # 3. Different Google sub claiming the same email is rejected with google_conflict
+    client.post("/api/accounts/logout")
+    start2 = client.get("/api/accounts/google/start")
+    state2 = parse_qs(urlparse(start2["Location"]).query)["state"][0]
+    impostor_token = make_fake_id_token(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": "test-google-client-id",
+            "exp": int(time.time()) + 3600,
+            "sub": "sub-different-person-999",
+            "email": "alice.player@gmail.com",
+            "email_verified": True,
+            "name": "Impostor",
+        }
+    )
+    monkeypatch.setattr(
+        "accounts.api.exchange_google_code",
+        lambda **kwargs: {"id_token": impostor_token, "access_token": "tok"},
+    )
+    cb2 = client.get(f"/api/accounts/google/callback?code=ok&state={state2}")
+    assert cb2.status_code == 302
+    assert "/login?error=google_conflict" in cb2["Location"]
+    assert client.get("/api/accounts/me").status_code == 401
+
+

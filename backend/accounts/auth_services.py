@@ -9,6 +9,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from datetime import timedelta
+from email.utils import parseaddr
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
@@ -17,7 +18,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import EmailMultiAlternatives
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from .models import Account, EmailLoginChallenge
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
-RESEND_EMAILS_URL = "https://api.resend.com/emails"
+BREVO_EMAILS_URL = "https://api.brevo.com/v3/smtp/email"
 VALID_GOOGLE_ISSUERS = {"https://accounts.google.com", "accounts.google.com"}
 
 
@@ -98,7 +99,7 @@ def is_google_oauth_enabled() -> bool:
 
 def is_email_login_enabled() -> bool:
     return bool(
-        getattr(settings, "RESEND_API_KEY", "")
+        getattr(settings, "BREVO_API_KEY", "")
         or getattr(settings, "EMAIL_HOST", "")
         or getattr(settings, "DEBUG", False)
         or getattr(settings, "TESTING", False)
@@ -108,23 +109,42 @@ def is_email_login_enabled() -> bool:
 # ---- Passwordless Email Login (Magic Link + 6-Digit Code) ----
 
 
-def _send_via_resend(*, to_email: str, subject: str, text_body: str, html_body: str) -> None:
-    api_key = settings.RESEND_API_KEY
+def _parse_brevo_sender() -> dict[str, str]:
+    raw = getattr(settings, "DEFAULT_FROM_EMAIL", "").strip()
+    name, addr = parseaddr(raw)
+    addr = addr.strip()
+    if not addr or "@" not in addr or addr.endswith("@localhost"):
+        logger.error(
+            "DEFAULT_FROM_EMAIL must be set to your verified Brevo sender email (got %r)",
+            raw,
+        )
+        raise AuthServiceError(
+            503,
+            "Email sign-in sender is not configured on this server yet.",
+            "email_not_configured",
+        )
+    return {"name": name.strip() or "Wai Badminton Tracker", "email": addr}
+
+
+def _send_via_brevo(*, to_email: str, subject: str, text_body: str, html_body: str) -> None:
+    api_key = settings.BREVO_API_KEY
+    sender = _parse_brevo_sender()
     payload = json.dumps(
         {
-            "from": settings.DEFAULT_FROM_EMAIL,
-            "to": [to_email],
+            "sender": sender,
+            "to": [{"email": to_email}],
             "subject": subject,
-            "text": text_body,
-            "html": html_body,
+            "textContent": text_body,
+            "htmlContent": html_body,
         }
     ).encode("utf-8")
     req = urllib_request.Request(
-        RESEND_EMAILS_URL,
+        BREVO_EMAILS_URL,
         data=payload,
         headers={
-            "Authorization": f"Bearer {api_key}",
+            "api-key": api_key,
             "Content-Type": "application/json",
+            "Accept": "application/json",
             "User-Agent": "wai-badminton-tracker-v2",
         },
         method="POST",
@@ -135,14 +155,14 @@ def _send_via_resend(*, to_email: str, subject: str, text_body: str, html_body: 
                 raise AuthServiceError(502, "Could not send sign-in email.", "email_delivery_failed")
     except urllib_error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        logger.error("Resend email delivery failed (%s): %s", exc.code, body[:300])
+        logger.error("Brevo email delivery failed (%s): %s", exc.code, body[:300])
         raise AuthServiceError(
             502,
             "Could not send sign-in email right now. Please try again.",
             "email_delivery_failed",
         ) from exc
     except Exception as exc:
-        logger.exception("Resend email delivery error")
+        logger.exception("Brevo email delivery error")
         raise AuthServiceError(
             502,
             "Could not send sign-in email right now. Please try again.",
@@ -187,8 +207,8 @@ def _send_login_email(*, to_email: str, code: str, verify_url: str, expiry_minut
   </body>
 </html>"""
 
-    if getattr(settings, "RESEND_API_KEY", ""):
-        _send_via_resend(
+    if getattr(settings, "BREVO_API_KEY", ""):
+        _send_via_brevo(
             to_email=to_email,
             subject=subject,
             text_body=text_body,
@@ -276,13 +296,20 @@ def request_email_login(raw_email: str, app_base_url: str) -> tuple[EmailLoginCh
 
 
 def _get_or_create_verified_email_account(email: str) -> Account:
-    account = Account.objects.filter(email=email).first()
+    normalized = normalize_email(email)
+    account = Account.objects.filter(email__iexact=normalized).first()
     if account is None:
-        return Account.objects.create_user(
-            email=email,
-            password=None,
-            email_verified=True,
-        )
+        try:
+            with transaction.atomic():
+                return Account.objects.create_user(
+                    email=normalized,
+                    password=None,
+                    email_verified=True,
+                )
+        except IntegrityError:
+            account = Account.objects.filter(email__iexact=normalized).first()
+            if account is None:
+                raise
 
     if not account.is_active:
         raise AuthServiceError(403, "This account has been disabled.", "account_disabled")
@@ -496,43 +523,56 @@ def extract_google_identity(token_response: dict) -> GoogleIdentity:
     return GoogleIdentity(sub=sub, email=email, name=name, email_verified=True)
 
 
+def _link_google_identity_to_account(account: Account, identity: GoogleIdentity) -> Account:
+    if account.google_sub and account.google_sub != identity.sub:
+        raise AuthServiceError(
+            409,
+            "This email is already linked to a different Google account.",
+            "google_conflict",
+        )
+    update_fields: list[str] = []
+    if account.google_sub != identity.sub:
+        account.google_sub = identity.sub
+        update_fields.append("google_sub")
+    if not account.email_verified:
+        account.email_verified = True
+        update_fields.append("email_verified")
+    if not account.display_name and identity.name:
+        account.display_name = identity.name[:120]
+        update_fields.append("display_name")
+    if update_fields:
+        account.save(update_fields=update_fields)
+    return account
+
+
 def get_or_create_google_account(identity: GoogleIdentity) -> Account:
+    normalized_email = normalize_email(identity.email)
     with transaction.atomic():
         account = Account.objects.filter(google_sub=identity.sub).first()
         if account is None:
-            account = Account.objects.filter(email=identity.email).first()
+            account = Account.objects.filter(email__iexact=normalized_email).first()
             if account is not None:
-                if account.google_sub and account.google_sub != identity.sub:
-                    raise AuthServiceError(
-                        409,
-                        "This email is already linked to a different Google account.",
-                        "google_conflict",
-                    )
-                update_fields = ["google_sub", "email_verified"]
-                account.google_sub = identity.sub
-                account.email_verified = True
-                if not account.display_name and identity.name:
-                    account.display_name = identity.name[:120]
-                    update_fields.append("display_name")
-                account.save(update_fields=update_fields)
+                account = _link_google_identity_to_account(account, identity)
             else:
-                account = Account.objects.create_user(
-                    email=identity.email,
-                    password=None,
-                    display_name=identity.name[:120],
-                    email_verified=True,
-                    google_sub=identity.sub,
-                )
+                try:
+                    with transaction.atomic():
+                        account = Account.objects.create_user(
+                            email=normalized_email,
+                            password=None,
+                            display_name=identity.name[:120],
+                            email_verified=True,
+                            google_sub=identity.sub,
+                        )
+                except IntegrityError:
+                    account = (
+                        Account.objects.filter(google_sub=identity.sub).first()
+                        or Account.objects.filter(email__iexact=normalized_email).first()
+                    )
+                    if account is None:
+                        raise
+                    account = _link_google_identity_to_account(account, identity)
         else:
-            update_fields: list[str] = []
-            if not account.email_verified:
-                account.email_verified = True
-                update_fields.append("email_verified")
-            if not account.display_name and identity.name:
-                account.display_name = identity.name[:120]
-                update_fields.append("display_name")
-            if update_fields:
-                account.save(update_fields=update_fields)
+            account = _link_google_identity_to_account(account, identity)
 
         if not account.is_active:
             raise AuthServiceError(403, "This account has been disabled.", "account_disabled")

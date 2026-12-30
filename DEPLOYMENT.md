@@ -39,11 +39,12 @@ DJANGO_DEBUG=False
 DJANGO_SECRET_KEY=...                       # Generate a 50+ char random secret (see below)
 PORT=10000
 
-# Passwordless Email Login (Option A: Resend HTTP API — easiest on Render)
-RESEND_API_KEY=re_...
-DEFAULT_FROM_EMAIL=Wai Badminton Tracker <login@yourdomain.com>
+# Passwordless Email Login (Option A: Brevo HTTP API — works on Render Free, no custom domain needed)
+BREVO_API_KEY=xkeysib-...
+DEFAULT_FROM_EMAIL=Wai Badminton Tracker <your-verified-sender@gmail.com>
 
-# Passwordless Email Login (Option B: SMTP, instead of RESEND_API_KEY)
+# Passwordless Email Login (Option B: SMTP — paid Render instances or self-hosted Docker only;
+# Render Free blocks outbound SMTP ports 25, 465, and 587)
 # EMAIL_HOST=smtp.example.com
 # EMAIL_PORT=587
 # EMAIL_HOST_USER=...
@@ -58,6 +59,12 @@ GOOGLE_CLIENT_SECRET=GOCSPX-...
 DJANGO_SUPERUSER_EMAIL=you@example.com
 DJANGO_SUPERUSER_PASSWORD=use-a-strong-password
 ```
+
+> **Brevo Email Setup (Free, No Custom Domain Needed):**
+> 1. Create a free account at [Brevo](https://www.brevo.com/) (300 emails/day free).
+> 2. Under **Senders, Domains, & Dedicated IPs → Senders**, verify the email address you want to send from (e.g. your Gmail address) and set `DEFAULT_FROM_EMAIL` to `Wai Badminton Tracker <your-verified-sender@gmail.com>` (or just the email address).
+> 3. Under **SMTP & API → API Keys**, generate an API key and set it as `BREVO_API_KEY` in Render.
+> 4. If you omit `BREVO_API_KEY` (and `EMAIL_HOST`), the login page automatically falls back to **Google Sign-In only**.
 
 > **Google OAuth Setup:** In [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials), create an **OAuth 2.0 Client ID** (Application type: **Web application**) and add this **Authorized redirect URI**:
 > ```text
