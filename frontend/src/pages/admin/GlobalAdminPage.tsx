@@ -509,7 +509,7 @@ export function GlobalAdminPage() {
                         </span>
                       </p>
                       <p>
-                        Created {formatShortDate(club.created_at)} · {club.timezone}
+                        Created {formatShortDate(club.created_at)}
                       </p>
                     </div>
 

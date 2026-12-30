@@ -1,4 +1,4 @@
-import { apiFetch, apiPatch, apiPost } from "./client";
+import { apiDelete, apiFetch, apiPatch, apiPost } from "./client";
 import type {
   Account,
   AuthConfig,
@@ -91,6 +91,26 @@ export function linkMemberPlayer(
   return apiPost<ClubMemberAdmin>(
     `/api/accounts/clubs/${encodeURIComponent(slug)}/memberships/${membershipId}/link-player`,
     { player_id: playerId }
+  );
+}
+
+export function updateMemberRole(
+  slug: string,
+  membershipId: number,
+  role: "member" | "admin"
+): Promise<ClubMemberAdmin> {
+  return apiPatch<ClubMemberAdmin>(
+    `/api/accounts/clubs/${encodeURIComponent(slug)}/memberships/${membershipId}`,
+    { role }
+  );
+}
+
+export function removeClubMember(
+  slug: string,
+  membershipId: number
+): Promise<{ status: string }> {
+  return apiDelete<{ status: string }>(
+    `/api/accounts/clubs/${encodeURIComponent(slug)}/memberships/${membershipId}`
   );
 }
 

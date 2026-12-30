@@ -126,6 +126,10 @@ class LinkPlayerIn(Schema):
     player_id: int | None = None
 
 
+class UpdateMembershipRoleIn(Schema):
+    role: Literal["member", "admin"]
+
+
 class UserClubBriefOut(Schema):
     club_id: int
     club_name: str
@@ -610,6 +614,61 @@ def link_member_player(
         linked_player = _link_player_to_account(club, membership.account, payload.player_id)
 
     return _serialize_club_member(membership, linked_player)
+
+
+@router.patch(
+    "/clubs/{slug}/memberships/{membership_id}",
+    auth=django_auth,
+    response=ClubMemberAdminOut,
+)
+def update_club_membership(
+    request,
+    slug: str,
+    membership_id: int,
+    payload: UpdateMembershipRoleIn,
+):
+    club, _ = require_club_admin(request.user, slug)
+    membership = get_object_or_404(
+        ClubMembership.objects.select_related("account"),
+        id=membership_id,
+        club=club,
+    )
+
+    if membership.role == ClubMembership.Role.OWNER:
+        raise HttpError(400, "Club owner membership cannot be modified here.")
+    if membership.account_id == request.user.id:
+        raise HttpError(400, "You cannot change your own club role.")
+    if membership.status != ClubMembership.Status.APPROVED:
+        raise HttpError(400, "Only approved club members can have their role changed.")
+
+    membership.role = payload.role
+    membership.save(update_fields=["role", "updated_at"])
+    linked_player = Player.objects.filter(club=club, account=membership.account).first()
+    return _serialize_club_member(membership, linked_player)
+
+
+@router.delete(
+    "/clubs/{slug}/memberships/{membership_id}",
+    auth=django_auth,
+)
+def remove_club_membership(request, slug: str, membership_id: int):
+    club, _ = require_club_admin(request.user, slug)
+    membership = get_object_or_404(
+        ClubMembership.objects.select_related("account"),
+        id=membership_id,
+        club=club,
+    )
+
+    if membership.role == ClubMembership.Role.OWNER:
+        raise HttpError(400, "Club owner membership cannot be removed.")
+    if membership.account_id == request.user.id:
+        raise HttpError(400, "You cannot remove your own club membership.")
+
+    with transaction.atomic():
+        _link_player_to_account(club, membership.account, None)
+        membership.delete()
+
+    return {"status": "ok"}
 
 
 # ---- Global Superadmin endpoints ----

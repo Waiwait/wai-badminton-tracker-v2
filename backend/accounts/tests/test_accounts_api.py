@@ -763,3 +763,157 @@ def test_emails_cannot_clash_across_case_or_providers(client, settings, monkeypa
     assert client.get("/api/accounts/me").status_code == 401
 
 
+@pytest.mark.django_db
+def test_club_admin_can_promote_demote_and_remove_members(client):
+    owner = Account.objects.create_user(email="owner@club.com", password=None)
+    admin = Account.objects.create_user(email="admin@club.com", password=None)
+    member = Account.objects.create_user(email="member@club.com", password=None)
+    pending_user = Account.objects.create_user(email="pending@club.com", password=None)
+
+    club = Club.objects.create(name="Shuttle Club", slug="shuttle-club")
+    owner_m = ClubMembership.objects.create(
+        club=club,
+        account=owner,
+        role=ClubMembership.Role.OWNER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    admin_m = ClubMembership.objects.create(
+        club=club,
+        account=admin,
+        role=ClubMembership.Role.ADMIN,
+        status=ClubMembership.Status.APPROVED,
+    )
+    member_m = ClubMembership.objects.create(
+        club=club,
+        account=member,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    pending_m = ClubMembership.objects.create(
+        club=club,
+        account=pending_user,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.PENDING,
+    )
+    linked_player = Player.objects.create(
+        club=club,
+        name="Linked Member",
+        account=member,
+        verified=True,
+    )
+
+    # Non-admin member cannot promote, demote, or remove anyone
+    client.force_login(member)
+    assert (
+        patch_json(
+            client,
+            f"/api/accounts/clubs/shuttle-club/memberships/{member_m.id}",
+            {"role": "admin"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(f"/api/accounts/clubs/shuttle-club/memberships/{admin_m.id}").status_code
+        == 403
+    )
+
+    # Admin can promote a member to admin and demote them back to member
+    client.force_login(admin)
+    promote = patch_json(
+        client,
+        f"/api/accounts/clubs/shuttle-club/memberships/{member_m.id}",
+        {"role": "admin"},
+    )
+    assert promote.status_code == 200
+    assert promote.json()["role"] == "admin"
+    member_m.refresh_from_db()
+    assert member_m.role == ClubMembership.Role.ADMIN
+
+    demote = patch_json(
+        client,
+        f"/api/accounts/clubs/shuttle-club/memberships/{member_m.id}",
+        {"role": "member"},
+    )
+    assert demote.status_code == 200
+    assert demote.json()["role"] == "member"
+    member_m.refresh_from_db()
+    assert member_m.role == ClubMembership.Role.MEMBER
+
+    # Cannot change role of owner, self, or pending membership
+    assert (
+        patch_json(
+            client,
+            f"/api/accounts/clubs/shuttle-club/memberships/{owner_m.id}",
+            {"role": "member"},
+        ).status_code
+        == 400
+    )
+    assert (
+        patch_json(
+            client,
+            f"/api/accounts/clubs/shuttle-club/memberships/{admin_m.id}",
+            {"role": "member"},
+        ).status_code
+        == 400
+    )
+    assert (
+        patch_json(
+            client,
+            f"/api/accounts/clubs/shuttle-club/memberships/{pending_m.id}",
+            {"role": "admin"},
+        ).status_code
+        == 400
+    )
+
+    # Cannot remove owner or self
+    assert (
+        client.delete(f"/api/accounts/clubs/shuttle-club/memberships/{owner_m.id}").status_code
+        == 400
+    )
+    assert (
+        client.delete(f"/api/accounts/clubs/shuttle-club/memberships/{admin_m.id}").status_code
+        == 400
+    )
+
+    # Removing an approved member unlinks their Player but keeps the Player on the roster
+    remove = client.delete(f"/api/accounts/clubs/shuttle-club/memberships/{member_m.id}")
+    assert remove.status_code == 200
+    assert not ClubMembership.objects.filter(id=member_m.id).exists()
+    linked_player.refresh_from_db()
+    assert linked_player.account is None
+    assert linked_player.verified is False
+
+
+@pytest.mark.django_db
+def test_deleting_linked_player_removes_link_but_keeps_membership(client):
+    owner = Account.objects.create_user(email="owner2@club.com", password=None)
+    member = Account.objects.create_user(email="member2@club.com", password=None)
+    club = Club.objects.create(name="Net Club", slug="net-club")
+    ClubMembership.objects.create(
+        club=club,
+        account=owner,
+        role=ClubMembership.Role.OWNER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    member_m = ClubMembership.objects.create(
+        club=club,
+        account=member,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    player = Player.objects.create(
+        club=club,
+        name="Alex",
+        account=member,
+        verified=True,
+    )
+
+    client.force_login(owner)
+    delete_resp = client.delete(f"/api/tracker/clubs/net-club/players/{player.id}")
+    assert delete_resp.status_code == 200
+    assert not Player.objects.filter(id=player.id).exists()
+    assert ClubMembership.objects.filter(id=member_m.id).exists()
+
+    members = client.get("/api/accounts/clubs/net-club/memberships").json()
+    member_entry = next(m for m in members if m["id"] == member_m.id)
+    assert member_entry["linked_player"] is None

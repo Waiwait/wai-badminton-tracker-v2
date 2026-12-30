@@ -19,7 +19,9 @@ import { useParams } from "react-router-dom";
 import {
   linkMemberPlayer,
   listClubMemberships,
+  removeClubMember,
   reviewMembership,
+  updateMemberRole,
 } from "@/api/accounts";
 import { ApiError } from "@/api/client";
 import {
@@ -34,6 +36,7 @@ import { Button } from "@/components/ui/Button";
 import { Input, Select } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
+import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
 import { ImportPlayersModal } from "./ImportPlayersModal";
 import { RemoveInactivePlayersModal } from "./RemoveInactivePlayersModal";
@@ -42,6 +45,7 @@ import { ResetSigmaModal } from "./ResetSigmaModal";
 export function RosterPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const queryClient = useQueryClient();
+  const { user } = useAuth();
   const { notify } = useToast();
 
   const [tab, setTab] = useState<"players" | "accounts">("players");
@@ -118,6 +122,7 @@ export function RosterPage() {
     mutationFn: (playerId: number) => deleteClubPlayer(slug, playerId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "memberships"] });
       notify("Player removed");
     },
     onError: (err) => {
@@ -148,17 +153,50 @@ export function RosterPage() {
     },
   });
 
-  const linkMutation = useMutation({
-    mutationFn: (args: { membershipId: number; playerId: number | null }) =>
-      linkMemberPlayer(slug, args.membershipId, args.playerId),
+  const manageMemberMutation = useMutation({
+    mutationFn: async (args: {
+      member: ClubMemberAdmin;
+      nextRole?: "member" | "admin";
+      nextPlayerId: number | null;
+    }) => {
+      const canChangeRole =
+        args.member.status === "approved" &&
+        args.member.role !== "owner" &&
+        args.member.account_id !== user?.id;
+      const roleChanged =
+        canChangeRole && args.nextRole !== undefined && args.nextRole !== args.member.role;
+      const currentPlayerId = args.member.linked_player?.id ?? null;
+      const playerChanged = args.nextPlayerId !== currentPlayerId;
+
+      if (roleChanged && args.nextRole) {
+        await updateMemberRole(slug, args.member.id, args.nextRole);
+      }
+      if (playerChanged) {
+        await linkMemberPlayer(slug, args.member.id, args.nextPlayerId);
+      }
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "memberships"] });
       queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
       setReviewTarget(null);
-      notify("Player profile link updated");
+      notify("Member updated");
     },
     onError: (err) => {
-      notify(err instanceof ApiError ? err.message : "Could not update player link", "error");
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "memberships"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
+      notify(err instanceof ApiError ? err.message : "Could not update member", "error");
+    },
+  });
+
+  const removeMemberMutation = useMutation({
+    mutationFn: (membershipId: number) => removeClubMember(slug, membershipId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "memberships"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
+      notify("Member removed from club");
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not remove member", "error");
     },
   });
 
@@ -203,7 +241,11 @@ export function RosterPage() {
         playerId: pid,
       });
     } else {
-      linkMutation.mutate({ membershipId: reviewTarget.id, playerId: pid });
+      manageMemberMutation.mutate({
+        member: reviewTarget,
+        nextRole: reviewRole,
+        nextPlayerId: pid,
+      });
     }
   }
 
@@ -220,6 +262,12 @@ export function RosterPage() {
         ...unlinkedPlayers.map((p) => ({ id: p.id, name: p.name })),
       ]
     : [];
+
+  const canEditRole =
+    reviewTarget?.status === "pending" ||
+    (reviewTarget?.status === "approved" &&
+      reviewTarget.role !== "owner" &&
+      reviewTarget.account_id !== user?.id);
 
   return (
     <div className="space-y-6">
@@ -481,14 +529,53 @@ export function RosterPage() {
               </div>
 
               {m.status === "approved" && (
-                <Button size="sm" variant="secondary" onClick={() => openReviewModal(m)}>
-                  <Link2 className="h-3.5 w-3.5" />
-                  {m.linked_player ? "Change link" : "Link player"}
-                </Button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button size="sm" variant="secondary" onClick={() => openReviewModal(m)}>
+                    <Link2 className="h-3.5 w-3.5" />
+                    Manage
+                  </Button>
+                  {m.role !== "owner" && m.account_id !== user?.id && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={removeMemberMutation.isPending}
+                      onClick={() => {
+                        const label = m.display_name || m.email;
+                        const extra = m.linked_player
+                          ? ` Their linked player profile (${m.linked_player.name}) will stay on the roster and be unlinked.`
+                          : "";
+                        if (window.confirm(`Remove ${label} from this club?${extra}`)) {
+                          removeMemberMutation.mutate(m.id);
+                        }
+                      }}
+                      aria-label={`Remove ${m.display_name || m.email}`}
+                      className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                </div>
               )}
               {m.status === "pending" && (
                 <Button size="sm" onClick={() => openReviewModal(m)}>
                   Review request
+                </Button>
+              )}
+              {m.status === "rejected" && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={removeMemberMutation.isPending}
+                  onClick={() => {
+                    const label = m.display_name || m.email;
+                    if (window.confirm(`Remove declined request for ${label}?`)) {
+                      removeMemberMutation.mutate(m.id);
+                    }
+                  }}
+                  aria-label={`Remove ${m.display_name || m.email}`}
+                  className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               )}
             </div>
@@ -555,14 +642,14 @@ export function RosterPage() {
         </form>
       </Modal>
 
-      {/* Approve & Link Player Modal */}
+      {/* Approve & Manage Member Modal */}
       <Modal
         open={reviewTarget !== null}
         onClose={() => setReviewTarget(null)}
         title={
           reviewTarget?.status === "pending"
             ? "Approve join request"
-            : "Link player profile"
+            : "Manage member"
         }
         description={
           reviewTarget
@@ -571,7 +658,7 @@ export function RosterPage() {
         }
       >
         <form onSubmit={handleReviewSubmit} className="space-y-4">
-          {reviewTarget?.status === "pending" && (
+          {canEditRole && (
             <Select
               label="Club role"
               name="member_role"
@@ -604,9 +691,9 @@ export function RosterPage() {
             </Button>
             <Button
               type="submit"
-              loading={reviewMutation.isPending || linkMutation.isPending}
+              loading={reviewMutation.isPending || manageMemberMutation.isPending}
             >
-              {reviewTarget?.status === "pending" ? "Approve member" : "Save link"}
+              {reviewTarget?.status === "pending" ? "Approve member" : "Save changes"}
             </Button>
           </div>
         </form>
