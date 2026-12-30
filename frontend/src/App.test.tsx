@@ -179,6 +179,8 @@ describe("App routing and console shell", () => {
               email: "owner@smash.com",
               display_name: "Wai",
               email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
               memberships: [
                 {
                   id: 10,
@@ -409,3 +411,189 @@ describe("Theme (dark mode default)", () => {
     expect(screen.getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
   });
 });
+
+describe("Global Admin Panel and club creation gating", () => {
+  it("hides club creation form and blocks /superadmin for regular users", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 2,
+              email: "regular@example.com",
+              display_name: "Regular Player",
+              email_verified: false,
+              is_superuser: false,
+              can_create_clubs: false,
+              memberships: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    const { unmount } = renderApp(["/onboarding"]);
+    expect(await screen.findByText("Club creation is restricted")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Create club/i })).not.toBeInTheDocument();
+    expect(screen.getByText("Join an existing club")).toBeInTheDocument();
+    unmount();
+
+    renderApp(["/superadmin"]);
+    expect(await screen.findByText("Superadmin access required")).toBeInTheDocument();
+  });
+
+  it("shows the Create club form on /onboarding for granted club creators", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 3,
+              email: "creator@example.com",
+              display_name: "Club Creator",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
+              memberships: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/onboarding"]);
+    expect(await screen.findByText("Create a new club")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Create club/i })).toBeInTheDocument();
+  });
+
+  it("allows superadmins to grant club creator permissions and inspect clubs in Global Admin", async () => {
+    let userState = [
+      {
+        id: 1,
+        email: "boss@example.com",
+        display_name: "Platform Boss",
+        email_verified: true,
+        is_active: true,
+        is_superuser: true,
+        can_create_clubs: true,
+        date_joined: "2026-12-01T10:00:00Z",
+        last_login: null,
+        clubs: [],
+      },
+      {
+        id: 2,
+        email: "alice@example.com",
+        display_name: "Alice",
+        email_verified: false,
+        is_active: true,
+        is_superuser: false,
+        can_create_clubs: false,
+        date_joined: "2026-12-15T10:00:00Z",
+        last_login: null,
+        clubs: [],
+      },
+    ];
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "boss@example.com",
+              display_name: "Platform Boss",
+              email_verified: true,
+              is_superuser: true,
+              can_create_clubs: true,
+              memberships: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-token" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/admin/users") && method === "GET") {
+        return Promise.resolve(
+          new Response(JSON.stringify(userState), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/admin/users/2") && method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { can_create_clubs?: boolean };
+        userState = userState.map((u) =>
+          u.id === 2
+            ? { ...u, can_create_clubs: body.can_create_clubs ?? u.can_create_clubs }
+            : u
+        );
+        return Promise.resolve(
+          new Response(JSON.stringify(userState[1]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/admin/clubs")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              {
+                id: 10,
+                name: "London Smash",
+                slug: "london-smash",
+                max_courts: 4,
+                timezone: "Europe/London",
+                created_at: "2026-12-10T10:00:00Z",
+                member_count: 8,
+                player_count: 14,
+                session_count: 3,
+                owners: ["boss@example.com"],
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/"]);
+    expect(await screen.findByText("Platform administration")).toBeInTheDocument();
+    expect(await screen.findByText("Alice")).toBeInTheDocument();
+
+    const grantBtn = screen.getByRole("button", { name: /Grant club creator/i });
+    fireEvent.click(grantBtn);
+
+    expect(await screen.findByRole("button", { name: /Revoke club creator/i })).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/accounts/admin/users/2",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({ can_create_clubs: true }),
+      })
+    );
+
+    // Switch to Clubs tab
+    fireEvent.click(screen.getByRole("tab", { name: /Clubs/i }));
+    expect(await screen.findByText("London Smash")).toBeInTheDocument();
+    expect(screen.getByText("/c/london-smash")).toBeInTheDocument();
+  });
+});
+
