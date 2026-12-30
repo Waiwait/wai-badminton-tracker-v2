@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { AuthPage } from "@/pages/auth/AuthPage";
 import { OnboardingPage } from "@/pages/auth/OnboardingPage";
+import { VerifyMagicLinkPage } from "@/pages/auth/VerifyMagicLinkPage";
 import { ConsoleLayout } from "@/pages/console/ConsoleLayout";
 import { PaymentsPage } from "@/pages/console/PaymentsPage";
 import { RosterPage } from "@/pages/console/RosterPage";
@@ -44,8 +45,9 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<HomeRedirect />} />
-      <Route path="/login" element={<AuthPage mode="login" />} />
-      <Route path="/signup" element={<AuthPage mode="signup" />} />
+      <Route path="/login" element={<AuthPage />} />
+      <Route path="/signup" element={<Navigate to="/login" replace />} />
+      <Route path="/auth/verify" element={<VerifyMagicLinkPage />} />
 
       <Route
         path="/onboarding"

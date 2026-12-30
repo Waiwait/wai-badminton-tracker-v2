@@ -142,9 +142,45 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # Session & Cookie Security
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 30  # 30 days
+SESSION_COOKIE_SAMESITE = "Lax"
 
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
+
+# Passwordless Email Login & Delivery
+APP_BASE_URL = os.getenv("APP_BASE_URL", "").rstrip("/")
+EMAIL_LOGIN_EXPIRY_MINUTES = int(os.getenv("EMAIL_LOGIN_EXPIRY_MINUTES", "15"))
+EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = int(os.getenv("EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS", "30"))
+EMAIL_LOGIN_MAX_REQUESTS_PER_WINDOW = int(os.getenv("EMAIL_LOGIN_MAX_REQUESTS_PER_WINDOW", "5"))
+EMAIL_LOGIN_MAX_CODE_ATTEMPTS = int(os.getenv("EMAIL_LOGIN_MAX_CODE_ATTEMPTS", "5"))
+
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
+EMAIL_HOST = os.getenv("EMAIL_HOST", "").strip()
+EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() == "true"
+EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() == "true"
+DEFAULT_FROM_EMAIL = os.getenv(
+    "DEFAULT_FROM_EMAIL",
+    "Wai Badminton Tracker <onboarding@resend.dev>"
+    if RESEND_API_KEY
+    else "Wai Badminton Tracker <noreply@localhost>",
+)
+
+if TESTING:
+    EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+elif EMAIL_HOST:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+elif DEBUG:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.dummy.EmailBackend"
+
+# Google OAuth 2.0 (Authorization Code + PKCE)
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+GOOGLE_OAUTH_REDIRECT_URI = os.getenv("GOOGLE_OAUTH_REDIRECT_URI", "").strip()

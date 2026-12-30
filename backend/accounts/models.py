@@ -35,6 +35,7 @@ class Account(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True)
     display_name = models.CharField(max_length=120, blank=True)
     email_verified = models.BooleanField(default=False)
+    google_sub = models.CharField(max_length=255, unique=True, null=True, blank=True)
 
     is_staff = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
@@ -50,6 +51,36 @@ class Account(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self) -> str:
         return self.display_name or self.email
+
+
+class EmailLoginChallenge(models.Model):
+    """Single-use passwordless email challenge (supports both magic link & 6-digit code)."""
+
+    email = models.EmailField(db_index=True)
+    token_hash = models.CharField(max_length=64, unique=True)
+    code_hash = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["email", "-created_at"], name="accounts_em_email_created_idx"),
+        ]
+
+    @property
+    def is_consumed(self) -> bool:
+        return self.consumed_at is not None
+
+    @property
+    def is_expired(self) -> bool:
+        return timezone.now() >= self.expires_at
+
+    def __str__(self) -> str:
+        state = "consumed" if self.is_consumed else ("expired" if self.is_expired else "active")
+        return f"EmailLoginChallenge({self.email}, {state})"
 
 
 class Club(models.Model):

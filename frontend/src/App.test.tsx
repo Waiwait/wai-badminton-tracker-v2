@@ -35,16 +35,137 @@ afterEach(() => {
 });
 
 describe("App routing and console shell", () => {
-  it("redirects unauthenticated users to the login screen", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Unauthorized" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      })
-    );
+  it("redirects unauthenticated users to passwordless login with Google and email options", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/auth-config")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ google_enabled: true, email_enabled: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
 
     renderApp(["/"]);
-    expect(await screen.findByText("Welcome back")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(await screen.findByText("Continue with Google")).toBeInTheDocument();
+    expect(screen.getByLabelText("Email address")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
+  });
+
+  it("supports passwordless email request and 6-digit verification code flow", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/auth-config")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ google_enabled: false, email_enabled: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/email/request")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: "sent", expires_in_seconds: 900 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/email/verify")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 2,
+              email: "player@club.com",
+              display_name: "",
+              email_verified: true,
+              memberships: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/login"]);
+    const emailInput = await screen.findByLabelText("Email address");
+    fireEvent.change(emailInput, { target: { value: "player@club.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /send sign-in link/i }));
+
+    const codeInput = await screen.findByLabelText("6-digit verification code");
+    fireEvent.change(codeInput, { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: /verify & sign in/i }));
+
+    expect(await screen.findByText("Your clubs")).toBeInTheDocument();
+  });
+
+  it("verifies magic link token at /auth/verify", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/email/verify")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 3,
+              email: "magic@club.com",
+              display_name: "Magic User",
+              email_verified: true,
+              memberships: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/auth/verify?token=abc123"]);
+    expect(await screen.findByText("Your clubs")).toBeInTheDocument();
   });
 
   it("renders Club Console Sessions page for an authenticated club owner", async () => {
@@ -234,16 +355,34 @@ describe("App routing and console shell", () => {
 });
 
 describe("Theme (dark mode default)", () => {
+  function mockUnauthenticatedLoginFetch() {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/auth-config")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ google_enabled: true, email_enabled: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+  }
+
   it("enables dark mode by default and allows toggling to light mode", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Unauthorized" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      })
-    );
+    mockUnauthenticatedLoginFetch();
 
     renderApp(["/login"]);
-    expect(await screen.findByText("Welcome back")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
@@ -262,15 +401,10 @@ describe("Theme (dark mode default)", () => {
 
   it("restores light mode when explicitly saved in localStorage", async () => {
     window.localStorage.setItem(THEME_STORAGE_KEY, "light");
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: "Unauthorized" }), {
-        status: 401,
-        headers: { "Content-Type": "application/json" },
-      })
-    );
+    mockUnauthenticatedLoginFetch();
 
     renderApp(["/login"]);
-    expect(await screen.findByText("Welcome back")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(screen.getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
   });

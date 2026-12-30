@@ -1,20 +1,38 @@
-import { apiFetch, apiPost } from "./client";
-import type { Account, ClubMemberAdmin, ClubSummary, Membership } from "./types";
+import { apiFetch, apiPatch, apiPost } from "./client";
+import type { Account, AuthConfig, ClubMemberAdmin, ClubSummary, Membership } from "./types";
 
 export function fetchMe(): Promise<Account> {
   return apiFetch<Account>("/api/accounts/me");
 }
 
-export function signup(payload: {
-  email: string;
-  password: string;
-  display_name: string;
-}): Promise<Account> {
-  return apiPost<Account>("/api/accounts/signup", payload);
+export function updateMe(payload: { display_name: string }): Promise<Account> {
+  return apiPatch<Account>("/api/accounts/me", payload);
 }
 
-export function login(payload: { email: string; password: string }): Promise<Account> {
-  return apiPost<Account>("/api/accounts/login", payload);
+export function fetchAuthConfig(): Promise<AuthConfig> {
+  return apiFetch<AuthConfig>("/api/accounts/auth-config");
+}
+
+export function requestEmailLogin(email: string): Promise<{
+  status: string;
+  expires_in_seconds: number;
+}> {
+  return apiPost<{ status: string; expires_in_seconds: number }>("/api/accounts/email/request", {
+    email,
+  });
+}
+
+export function verifyEmailLogin(
+  payload: { token: string } | { email: string; code: string }
+): Promise<Account> {
+  return apiPost<Account>("/api/accounts/email/verify", payload);
+}
+
+export function getGoogleLoginUrl(next?: string): string {
+  if (next && next.startsWith("/") && !next.startsWith("//")) {
+    return `/api/accounts/google/start?next=${encodeURIComponent(next)}`;
+  }
+  return "/api/accounts/google/start";
 }
 
 export function logout(): Promise<{ status: string }> {

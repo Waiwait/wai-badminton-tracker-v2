@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 
-from .models import Account, Club, ClubMembership
+from .models import Account, Club, ClubMembership, EmailLoginChallenge
 
 
 @admin.register(Account)
@@ -9,12 +9,12 @@ class AccountAdmin(UserAdmin):
     model = Account
     list_display = ("email", "display_name", "email_verified", "is_staff", "is_active")
     list_filter = ("email_verified", "is_staff", "is_active")
-    search_fields = ("email", "display_name")
+    search_fields = ("email", "display_name", "google_sub")
     ordering = ("email",)
 
     fieldsets = (
         (None, {"fields": ("email", "password")}),
-        ("Profile", {"fields": ("display_name", "email_verified")}),
+        ("Profile", {"fields": ("display_name", "email_verified", "google_sub")}),
         (
             "Permissions",
             {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")},
@@ -30,6 +30,13 @@ class AccountAdmin(UserAdmin):
             },
         ),
     )
+
+
+@admin.register(EmailLoginChallenge)
+class EmailLoginChallengeAdmin(admin.ModelAdmin):
+    list_display = ("email", "created_at", "expires_at", "consumed_at", "attempt_count")
+    search_fields = ("email",)
+    readonly_fields = ("email", "token_hash", "code_hash", "created_at", "expires_at", "consumed_at", "attempt_count")
 
 
 @admin.register(Club)
