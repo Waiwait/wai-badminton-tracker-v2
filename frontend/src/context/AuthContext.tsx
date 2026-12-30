@@ -8,6 +8,8 @@ import type { Account, Membership } from "@/api/types";
 interface AuthContextValue {
   user: Account | null;
   isLoading: boolean;
+  isSuperadmin: boolean;
+  canCreateClubs: boolean;
   adminClubs: Membership[];
   isAdminOf: (slug: string) => boolean;
   setUser: (account: Account | null) => void;
@@ -40,6 +42,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   });
 
   const user = data ?? null;
+  const isSuperadmin = Boolean(user?.is_superuser);
+  const canCreateClubs = Boolean(user?.is_superuser || user?.can_create_clubs);
   const adminClubs = (user?.memberships ?? []).filter(
     (m) => m.status === "approved" && (m.role === "owner" || m.role === "admin")
   );
@@ -75,7 +79,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, isLoading, adminClubs, isAdminOf, setUser, refreshUser, logout }}
+      value={{
+        user,
+        isLoading,
+        isSuperadmin,
+        canCreateClubs,
+        adminClubs,
+        isAdminOf,
+        setUser,
+        refreshUser,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>
