@@ -1,3 +1,4 @@
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 from uuid import UUID
 
@@ -34,7 +35,10 @@ from .schemas import (
     PairOut,
     PausePlayerIn,
     PaymentReportOut,
+    PlayerBulkImportIn,
+    PlayerBulkImportOut,
     PlayerCreateIn,
+    PlayerImportErrorOut,
     PlayerOut,
     PlayerUpdateIn,
     RegenerateQueueOut,
@@ -184,6 +188,131 @@ def create_club_player(request, slug: str, payload: PlayerCreateIn):
         raise HttpError(409, f"A player named '{name}' already exists in this club.") from exc
 
     return Status(201, _serialize_player(player))
+
+
+def _normalize_import_gender(raw: str) -> Literal["M", "F"]:
+    value = raw.strip().upper()
+    if value in ("M", "MALE"):
+        return "M"
+    if value in ("F", "FEMALE"):
+        return "F"
+    raise ValueError(f"Invalid gender '{raw}'. Expected 'M' or 'F'.")
+
+
+def _parse_import_decimal(
+    raw: Decimal | float | str | None,
+    *,
+    field_name: str,
+    default: Decimal,
+    must_be_positive: bool = False,
+) -> Decimal:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    try:
+        value = Decimal(str(raw).strip())
+    except InvalidOperation as exc:
+        raise ValueError(f"Invalid {field_name} value '{raw}'.") from exc
+    if not value.is_finite():
+        raise ValueError(f"Invalid {field_name} value '{raw}'.")
+    quantized = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if abs(quantized) >= Decimal(10000):
+        raise ValueError(f"{field_name} value '{raw}' is out of range.")
+    if must_be_positive and quantized <= 0:
+        raise ValueError(f"{field_name} must be greater than 0.")
+    return quantized
+
+
+@router.post("/clubs/{slug}/players/import", auth=django_auth, response=PlayerBulkImportOut)
+def import_club_players(request, slug: str, payload: PlayerBulkImportIn):
+    club, _ = require_club_admin(request.user, slug)
+    if not payload.players:
+        raise HttpError(400, "Provide at least one player to import.")
+    if len(payload.players) > 2000:
+        raise HttpError(400, "Cannot import more than 2000 players at once.")
+
+    created = 0
+    updated = 0
+    skipped = 0
+    errors: list[PlayerImportErrorOut] = []
+    affected: list[Player] = []
+    affected_ids: set[int] = set()
+
+    with transaction.atomic():
+        existing_by_name = {
+            p.name: p for p in Player.objects.select_for_update().filter(club=club)
+        }
+
+        for idx, item in enumerate(payload.players):
+            name = item.name.strip()
+            if not name:
+                errors.append(
+                    PlayerImportErrorOut(
+                        index=idx,
+                        name=item.name,
+                        reason="Player name cannot be empty.",
+                    )
+                )
+                continue
+            if len(name) > 100:
+                errors.append(
+                    PlayerImportErrorOut(
+                        index=idx,
+                        name=name[:100],
+                        reason="Player name must be 100 characters or fewer.",
+                    )
+                )
+                continue
+
+            try:
+                gender = _normalize_import_gender(item.gender)
+                mu = _parse_import_decimal(
+                    item.mu,
+                    field_name="mu",
+                    default=Decimal("25.00"),
+                )
+                sigma = _parse_import_decimal(
+                    item.sigma,
+                    field_name="sigma",
+                    default=Decimal("4.00"),
+                    must_be_positive=True,
+                )
+            except ValueError as exc:
+                errors.append(PlayerImportErrorOut(index=idx, name=name, reason=str(exc)))
+                continue
+
+            existing = existing_by_name.get(name)
+            if existing is not None:
+                if payload.on_duplicate == "skip":
+                    skipped += 1
+                    continue
+                existing.gender = gender
+                existing.mu = mu
+                existing.sigma = sigma
+                existing.save(update_fields=["gender", "mu", "sigma"])
+                updated += 1
+                if existing.id not in affected_ids:
+                    affected.append(existing)
+                    affected_ids.add(existing.id)
+            else:
+                player = Player.objects.create(
+                    club=club,
+                    name=name,
+                    gender=gender,
+                    mu=mu,
+                    sigma=sigma,
+                )
+                existing_by_name[name] = player
+                created += 1
+                affected.append(player)
+                affected_ids.add(player.id)
+
+    return PlayerBulkImportOut(
+        created=created,
+        updated=updated,
+        skipped=skipped,
+        errors=errors,
+        players=[_serialize_player(p) for p in affected],
+    )
 
 
 @router.patch("/clubs/{slug}/players/{player_id}", auth=django_auth, response=PlayerOut)

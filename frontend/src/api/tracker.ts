@@ -7,6 +7,8 @@ import type {
   GenerateQueueResult,
   PaymentReport,
   Player,
+  PlayerBulkImportResult,
+  PlayerImportItem,
   RegenerateQueueResult,
   SessionInfo,
   SessionPair,
@@ -62,6 +64,16 @@ export function updateClubPlayer(
 export function deleteClubPlayer(slug: string, playerId: number): Promise<{ status: string }> {
   return apiDelete<{ status: string }>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/players/${playerId}`
+  );
+}
+
+export function importClubPlayers(
+  slug: string,
+  payload: { players: PlayerImportItem[]; on_duplicate: "skip" | "update" }
+): Promise<PlayerBulkImportResult> {
+  return apiPost<PlayerBulkImportResult>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/players/import`,
+    payload
   );
 }
 

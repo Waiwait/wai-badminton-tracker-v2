@@ -347,3 +347,101 @@ def test_club_payments_report_toggle_and_isolation(client):
         client.post(f"/api/tracker/clubs/club-b/payments/{ps_alice.id}/toggle").status_code == 404
     )
     assert club_b.id != club_a.id
+
+
+@pytest.mark.django_db
+def test_bulk_import_players_skip_update_validation_and_isolation(client):
+    club_a, owner_a = _setup_club_with_owner("club-a", "a@test.com")
+    _, owner_b = _setup_club_with_owner("club-b", "b@test.com")
+
+    member = Account.objects.create_user(email="alice@test.com", password="StrongPassword123!")
+    existing_alice = Player.objects.create(
+        club=club_a,
+        name="Alice",
+        gender="F",
+        mu="25.00",
+        sigma="4.00",
+        account=member,
+        verified=True,
+    )
+
+    client.force_login(owner_a)
+
+    # Empty list rejected
+    empty_resp = post_json(
+        client,
+        "/api/tracker/clubs/club-a/players/import",
+        {"players": [], "on_duplicate": "skip"},
+    )
+    assert empty_resp.status_code == 400
+
+    # Default skip mode: creates new players, skips existing & duplicate-in-batch, reports invalid rows
+    resp = post_json(
+        client,
+        "/api/tracker/clubs/club-a/players/import",
+        {
+            "on_duplicate": "skip",
+            "players": [
+                {"name": "Alice", "gender": "F", "mu": "31.50", "sigma": "3.00"},
+                {"name": "  Bob  ", "gender": "male", "mu": 27.25, "sigma": "3.50"},
+                {"name": "Bob", "gender": "M", "mu": "20.00", "sigma": "4.00"},
+                {"name": "Cara", "gender": "Female"},
+                {"name": "   ", "gender": "M", "mu": "25.00"},
+                {"name": "BadGender", "gender": "X"},
+                {"name": "BadSigma", "gender": "M", "sigma": "0"},
+                {"name": "BadMu", "gender": "M", "mu": "not-a-number"},
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["created"] == 2
+    assert body["updated"] == 0
+    assert body["skipped"] == 2
+    assert len(body["errors"]) == 4
+
+    existing_alice.refresh_from_db()
+    assert str(existing_alice.mu) == "25.00"
+    bob = Player.objects.get(club=club_a, name="Bob")
+    assert bob.gender == "M"
+    assert str(bob.mu) == "27.25"
+    assert str(bob.sigma) == "3.50"
+    cara = Player.objects.get(club=club_a, name="Cara")
+    assert cara.gender == "F"
+    assert str(cara.mu) == "25.00"
+    assert str(cara.sigma) == "4.00"
+
+    # Update mode: overwrites ratings/gender for existing players while preserving linked account
+    upd_resp = post_json(
+        client,
+        "/api/tracker/clubs/club-a/players/import",
+        {
+            "on_duplicate": "update",
+            "players": [
+                {"name": "Alice", "gender": "F", "mu": "32.10", "sigma": "2.75"},
+                {"name": "Dan", "gender": "M", "mu": "29.00", "sigma": "3.80"},
+            ],
+        },
+    )
+    assert upd_resp.status_code == 200
+    upd_body = upd_resp.json()
+    assert upd_body["created"] == 1
+    assert upd_body["updated"] == 1
+    assert upd_body["skipped"] == 0
+    assert upd_body["errors"] == []
+
+    existing_alice.refresh_from_db()
+    assert str(existing_alice.mu) == "32.10"
+    assert str(existing_alice.sigma) == "2.75"
+    assert existing_alice.account_id == member.id
+    assert existing_alice.verified is True
+
+    # Tenant isolation: Club B admin cannot import into Club A
+    client.force_login(owner_b)
+    forbidden = post_json(
+        client,
+        "/api/tracker/clubs/club-a/players/import",
+        {"players": [{"name": "Eve", "gender": "F"}]},
+    )
+    assert forbidden.status_code == 403
+

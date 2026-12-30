@@ -105,6 +105,27 @@ export interface Player {
   verified: boolean;
 }
 
+export interface PlayerImportItem {
+  name: string;
+  gender?: string;
+  mu?: string | number | null;
+  sigma?: string | number | null;
+}
+
+export interface PlayerImportError {
+  index: number;
+  name: string;
+  reason: string;
+}
+
+export interface PlayerBulkImportResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: PlayerImportError[];
+  players: Player[];
+}
+
 export interface SessionInfo {
   id: number;
   uuid: string;

@@ -8,6 +8,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
   UserCheck,
   X,
 } from "lucide-react";
@@ -32,6 +33,7 @@ import { Input, Select } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils";
+import { ImportPlayersModal } from "./ImportPlayersModal";
 
 export function RosterPage() {
   const { slug = "" } = useParams<{ slug: string }>();
@@ -41,6 +43,9 @@ export function RosterPage() {
   const [tab, setTab] = useState<"players" | "accounts">("players");
   const [search, setSearch] = useState("");
   const [genderFilter, setGenderFilter] = useState<"ALL" | Gender>("ALL");
+
+  // Import Players Modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Add / Edit Player Modal state
   const [playerModalOpen, setPlayerModalOpen] = useState(false);
@@ -222,10 +227,16 @@ export function RosterPage() {
           </p>
         </div>
 
-        <Button onClick={openAddPlayer}>
-          <Plus className="h-4 w-4" />
-          Add player
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" onClick={() => setImportModalOpen(true)}>
+            <Upload className="h-4 w-4" />
+            Import JSON
+          </Button>
+          <Button onClick={openAddPlayer}>
+            <Plus className="h-4 w-4" />
+            Add player
+          </Button>
+        </div>
       </div>
 
       {/* Pending Join Requests Alert Banner */}
@@ -570,6 +581,12 @@ export function RosterPage() {
           </div>
         </form>
       </Modal>
+      {/* Import Players JSON Modal */}
+      <ImportPlayersModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        slug={slug}
+      />
     </div>
   );
 }
