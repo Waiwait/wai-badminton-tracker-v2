@@ -13,6 +13,7 @@ import { ApiError } from "@/api/client";
 import {
   createPair,
   deletePair,
+  removePlayerFromSession,
   setPlayerPause,
   switchPlayers,
 } from "@/api/tracker";
@@ -62,6 +63,18 @@ export function AdminControlsPanel({
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.message : "Could not update player", "error");
+    },
+  });
+
+  const removeMutation = useMutation({
+    mutationFn: ({ playerId }: { playerId: number; name: string }) =>
+      removePlayerFromSession(sessionUuid, playerId),
+    onSuccess: (_, vars) => {
+      invalidate();
+      notify(`${vars.name} removed from session`);
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not remove player", "error");
     },
   });
 
@@ -230,6 +243,19 @@ export function AdminControlsPanel({
                         >
                           <Pause className="h-3.5 w-3.5" />
                         </button>
+                        {p.games_played === 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              removeMutation.mutate({ playerId: p.player_id, name: p.name })
+                            }
+                            title={`Remove ${p.name} from session`}
+                            aria-label={`Remove ${p.name} from session`}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}

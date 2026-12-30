@@ -34,14 +34,35 @@ def test_active_session_scoping_is_per_club():
     s_a1 = Session.objects.create(club=club_a, venue="Hall A", active=True)
     s_b1 = Session.objects.create(club=club_b, venue="Hall B", active=True)
 
-    # New active session in Club A deactivates s_a1 but leaves Club B's s_b1 active
+    # New active session in Club A deactivates s_a1 (setting ended_at) but leaves Club B's s_b1 active
     s_a2 = Session.objects.create(club=club_a, venue="Hall A2", active=True)
 
     s_a1.refresh_from_db()
     s_b1.refresh_from_db()
     assert s_a1.active is False
+    assert s_a1.ended_at is not None
     assert s_a2.active is True
+    assert s_a2.ended_at is None
     assert s_b1.active is True
+    assert s_b1.ended_at is None
+
+    # Creating a scheduled upcoming session (active=False) does not deactivate s_a2
+    scheduled = Session.objects.create(club=club_a, venue="Friday Hall", active=False)
+    s_a2.refresh_from_db()
+    assert s_a2.active is True
+    assert scheduled.active is False
+    assert scheduled.ended_at is None
+
+    # Ending s_a2 sets ended_at; reopening clears ended_at
+    s_a2.active = False
+    s_a2.save()
+    s_a2.refresh_from_db()
+    assert s_a2.ended_at is not None
+
+    s_a2.active = True
+    s_a2.save()
+    s_a2.refresh_from_db()
+    assert s_a2.ended_at is None
 
 
 @pytest.mark.django_db

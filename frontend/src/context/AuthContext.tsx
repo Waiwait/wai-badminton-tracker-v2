@@ -10,8 +10,11 @@ interface AuthContextValue {
   isLoading: boolean;
   isSuperadmin: boolean;
   canCreateClubs: boolean;
+  approvedClubs: Membership[];
   adminClubs: Membership[];
   isAdminOf: (slug: string) => boolean;
+  isMemberOf: (slug: string) => boolean;
+  getMembership: (slug: string) => Membership | undefined;
   setUser: (account: Account | null) => void;
   refreshUser: () => Promise<void>;
   logout: () => Promise<void>;
@@ -44,11 +47,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const user = data ?? null;
   const isSuperadmin = Boolean(user?.is_superuser);
   const canCreateClubs = Boolean(user?.is_superuser || user?.can_create_clubs);
-  const adminClubs = (user?.memberships ?? []).filter(
-    (m) => m.status === "approved" && (m.role === "owner" || m.role === "admin")
-  );
+  const approvedClubs = (user?.memberships ?? []).filter((m) => m.status === "approved");
+  const adminClubs = approvedClubs.filter((m) => m.role === "owner" || m.role === "admin");
 
   const isAdminOf = (slug: string) => adminClubs.some((m) => m.club.slug === slug);
+  const isMemberOf = (slug: string) => approvedClubs.some((m) => m.club.slug === slug);
+  const getMembership = (slug: string) => approvedClubs.find((m) => m.club.slug === slug);
 
   const setUser = (account: Account | null) => {
     queryClient.setQueryData(AUTH_ME_QUERY_KEY, account);
@@ -84,8 +88,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isLoading,
         isSuperadmin,
         canCreateClubs,
+        approvedClubs,
         adminClubs,
         isAdminOf,
+        isMemberOf,
+        getMembership,
         setUser,
         refreshUser,
         logout,

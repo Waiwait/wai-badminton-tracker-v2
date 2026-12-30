@@ -871,6 +871,330 @@ describe("Roster player JSON import", () => {
   });
 });
 
+describe("Session member sign-up and upcoming/past filtering", () => {
+  it("allows an approved club member to view upcoming & past sessions, sign up onto the roster, and cancel sign-up", async () => {
+    let signedUp = false;
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 20,
+              email: "alice@smash.com",
+              display_name: "Alice",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: false,
+              memberships: [
+                {
+                  id: 99,
+                  role: "member",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                  },
+                  linked_player: { id: 7, name: "Alice", verified: true },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+
+      const fridaySession = {
+        id: 50,
+        uuid: "22222222-2222-2222-2222-222222222222",
+        club_slug: "london-smash",
+        club_name: "London Smash",
+        date: "2027-01-01",
+        start_time: "19:00:00",
+        venue: "Friday Hall",
+        active: false,
+        status: "upcoming",
+        signup_open: true,
+        max_players: 16,
+        max_courts: 4,
+        player_count: signedUp ? 2 : 1,
+        is_signed_up: signedUp,
+        signed_up_players: signedUp
+          ? [
+              { player_id: 7, name: "Alice", gender: "F" },
+              { player_id: 8, name: "Bob", gender: "M" },
+            ]
+          : [{ player_id: 8, name: "Bob", gender: "M" }],
+      };
+
+      const pastSession = {
+        id: 40,
+        uuid: "33333333-3333-3333-3333-333333333333",
+        club_slug: "london-smash",
+        club_name: "London Smash",
+        date: "2026-12-20",
+        start_time: null,
+        venue: "Last Week Hall",
+        active: false,
+        status: "past",
+        signup_open: true,
+        max_players: null,
+        max_courts: 4,
+        player_count: 8,
+        is_signed_up: true,
+        signed_up_players: [],
+      };
+
+      if (url.endsWith("/api/tracker/clubs/london-smash/sessions?scope=upcoming")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([fridaySession]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+
+      if (url.endsWith("/api/tracker/clubs/london-smash/sessions?scope=past")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([pastSession]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+
+      if (url.endsWith("/api/tracker/sessions/22222222-2222-2222-2222-222222222222/signup")) {
+        if (method === "POST") {
+          signedUp = true;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ...fridaySession,
+                is_signed_up: true,
+                player_count: 2,
+                signed_up_players: [
+                  { player_id: 7, name: "Alice", gender: "F" },
+                  { player_id: 8, name: "Bob", gender: "M" },
+                ],
+              }),
+              { status: 201, headers: { "Content-Type": "application/json" } }
+            )
+          );
+        }
+        if (method === "DELETE") {
+          signedUp = false;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                ...fridaySession,
+                is_signed_up: false,
+                player_count: 1,
+                signed_up_players: [{ player_id: 8, name: "Bob", gender: "M" }],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            )
+          );
+        }
+      }
+
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    const { unmount } = renderApp(["/"]);
+
+    // Regular approved member lands directly on club sessions page
+    expect(await screen.findByText("Friday Hall")).toBeInTheDocument();
+    expect(screen.getByText("Bob")).toBeInTheDocument();
+    // Admin-only actions and nav links are hidden
+    expect(screen.queryByRole("button", { name: /schedule session/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /payments/i })).not.toBeInTheDocument();
+
+    // Sign up for Friday session
+    fireEvent.click(screen.getByRole("button", { name: /^sign up$/i }));
+    expect(await screen.findByRole("button", { name: /cancel sign-up/i })).toBeInTheDocument();
+    expect(screen.getByText("Session roster (2 / 16)")).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/tracker/sessions/22222222-2222-2222-2222-222222222222/signup",
+      expect.objectContaining({ method: "POST" })
+    );
+
+    // Cancel sign-up
+    fireEvent.click(screen.getByRole("button", { name: /cancel sign-up/i }));
+    expect(await screen.findByRole("button", { name: /^sign up$/i })).toBeInTheDocument();
+    expect(screen.getByText("Session roster (1 / 16)")).toBeInTheDocument();
+
+    // Switch filter tab to Past sessions
+    fireEvent.click(screen.getByRole("tab", { name: "Past" }));
+    expect(await screen.findByText("Last Week Hall")).toBeInTheDocument();
+    expect(screen.queryByText("Friday Hall")).not.toBeInTheDocument();
+
+    unmount();
+
+    // Regular member visiting an admin-only route sees access guard
+    renderApp(["/c/london-smash/roster"]);
+    expect(await screen.findByText("Club admin access required")).toBeInTheDocument();
+  });
+
+  it("allows a club admin to schedule an upcoming Friday session open for sign-ups", async () => {
+    let createdPayload: unknown = null;
+    const sessionsStore: unknown[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "owner@smash.com",
+              display_name: "Wai",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
+              memberships: [
+                {
+                  id: 10,
+                  role: "owner",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                  },
+                  linked_player: { id: 1, name: "Wai", verified: true },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/settings")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              name: "London Smash",
+              slug: "london-smash",
+              max_courts: 4,
+              timezone: "Europe/London",
+              games_played_weight: 25,
+              fairness_weight: 10,
+              played_with_weight: 7,
+              played_against_weight: 4,
+              gender_weight: 2,
+              skill_difference_weight: 3,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/api/tracker/clubs/london-smash/sessions") && method === "GET") {
+        return Promise.resolve(
+          new Response(JSON.stringify(sessionsStore), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/sessions") && method === "POST") {
+        createdPayload = JSON.parse(String(init?.body ?? "{}"));
+        const created = {
+          id: 77,
+          uuid: "44444444-4444-4444-4444-444444444444",
+          club_slug: "london-smash",
+          club_name: "London Smash",
+          date: "2027-01-01",
+          start_time: "19:30:00",
+          venue: "Friday Sports Centre",
+          active: false,
+          status: "upcoming",
+          signup_open: true,
+          max_players: 20,
+          max_courts: 4,
+          player_count: 0,
+          is_signed_up: false,
+          signed_up_players: [],
+        };
+        sessionsStore.push(created);
+        return Promise.resolve(
+          new Response(JSON.stringify(created), {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/sessions"]);
+    expect(await screen.findByText("No active session right now")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^schedule session$/i }));
+    fireEvent.change(await screen.findByLabelText("Venue"), {
+      target: { value: "Friday Sports Centre" },
+    });
+    fireEvent.change(screen.getByLabelText("Session date"), {
+      target: { value: "2027-01-01" },
+    });
+    fireEvent.change(screen.getByLabelText("Start time (optional)"), {
+      target: { value: "19:30" },
+    });
+    fireEvent.change(screen.getByLabelText("Max players (optional)"), {
+      target: { value: "20" },
+    });
+
+    const submitButtons = screen.getAllByRole("button", { name: /^schedule session$/i });
+    fireEvent.click(submitButtons[submitButtons.length - 1]);
+
+    expect(await screen.findByText("Friday Sports Centre")).toBeInTheDocument();
+    expect(createdPayload).toEqual({
+      venue: "Friday Sports Centre",
+      session_date: "2027-01-01",
+      start_time: "19:30:00",
+      active: false,
+      signup_open: true,
+      max_players: 20,
+      initial_courts: 4,
+    });
+  });
+});
+
 describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
   const ownerAccount = {
     id: 1,

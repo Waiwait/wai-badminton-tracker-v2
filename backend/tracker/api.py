@@ -3,7 +3,7 @@ from typing import Literal
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, Max
+from django.db.models import F, Max, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja import Router, Status
@@ -11,7 +11,14 @@ from ninja.errors import HttpError
 from ninja.security import django_auth
 
 from accounts.models import Club
-from accounts.permissions import is_club_admin, require_club_admin, require_session_admin
+from accounts.permissions import (
+    is_club_admin,
+    is_club_member,
+    require_club_admin,
+    require_club_member,
+    require_session_admin,
+    require_session_member,
+)
 
 from .models import (
     Court,
@@ -62,13 +69,17 @@ from .services import (
     build_payment_report,
     build_session_state,
     build_session_summary,
+    cancel_session_signup_service,
     finish_match_service,
     generate_queue_candidates,
+    get_club_today,
     preview_inactive_players,
     regenerate_queue_candidate,
     remove_inactive_players,
+    remove_player_from_session_service,
     reset_club_players_sigma,
     serialize_session,
+    signup_for_session_service,
     start_upcoming_match_on_court,
     switch_player_service,
 )
@@ -407,10 +418,45 @@ def delete_club_player(request, slug: str, player_id: int):
 
 
 @router.get("/clubs/{slug}/sessions", auth=django_auth, response=list[SessionOut])
-def list_club_sessions(request, slug: str):
-    club, _ = require_club_admin(request.user, slug)
-    sessions = Session.objects.filter(club=club).select_related("club").order_by("-date", "-id")
-    return [serialize_session(s) for s in sessions]
+def list_club_sessions(
+    request,
+    slug: str,
+    scope: Literal["all", "upcoming", "past"] = "all",
+):
+    club, _ = require_club_member(request.user, slug)
+    club_today = get_club_today(club)
+
+    player_sessions_prefetch = Prefetch(
+        "player_sessions",
+        queryset=PlayerSession.objects.select_related("player").order_by("player__name"),
+    )
+    qs = (
+        Session.objects.filter(club=club)
+        .select_related("club")
+        .prefetch_related(player_sessions_prefetch)
+    )
+
+    if scope == "upcoming":
+        qs = qs.filter(
+            Q(active=True) | Q(ended_at__isnull=True, date__gte=club_today)
+        ).order_by("-active", "date", F("start_time").asc(nulls_last=True), "id")
+    elif scope == "past":
+        qs = qs.filter(
+            Q(active=False) & (Q(ended_at__isnull=False) | Q(date__lt=club_today))
+        ).order_by("-date", "-id")
+    else:
+        qs = qs.order_by("-active", "-date", "-id")
+
+    viewer_player_id = (
+        Player.objects.filter(club=club, account=request.user)
+        .values_list("id", flat=True)
+        .first()
+    )
+
+    return [
+        serialize_session(s, viewer_player_id=viewer_player_id, club_today=club_today)
+        for s in qs
+    ]
 
 
 @router.post("/clubs/{slug}/sessions", auth=django_auth, response={201: SessionOut})
@@ -418,13 +464,18 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
     club, _ = require_club_admin(request.user, slug)
     if payload.initial_courts < 0 or payload.initial_courts > club.max_courts:
         raise HttpError(400, f"initial_courts must be between 0 and {club.max_courts}.")
+    if payload.max_players is not None and not (1 <= payload.max_players <= 500):
+        raise HttpError(400, "max_players must be between 1 and 500.")
 
     with transaction.atomic():
         session = Session.objects.create(
             club=club,
             date=payload.session_date or timezone.localdate(),
+            start_time=payload.start_time,
             venue=payload.venue.strip() or "Main Hall",
             active=payload.active,
+            signup_open=payload.signup_open,
+            max_players=payload.max_players,
         )
         if payload.initial_courts > 0:
             Court.objects.bulk_create(
@@ -434,7 +485,12 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
                 ]
             )
 
-    return Status(201, serialize_session(session))
+    viewer_player_id = (
+        Player.objects.filter(club=club, account=request.user)
+        .values_list("id", flat=True)
+        .first()
+    )
+    return Status(201, serialize_session(session, viewer_player_id=viewer_player_id))
 
 
 @router.patch("/clubs/{slug}/sessions/{session_uuid}", auth=django_auth, response=SessionOut)
@@ -446,18 +502,60 @@ def update_club_session(request, slug: str, session_uuid: UUID, payload: Session
         session.venue = payload.venue.strip() or "Main Hall"
     if payload.session_date is not None:
         session.date = payload.session_date
+    if payload.clear_start_time:
+        session.start_time = None
+    elif payload.start_time is not None:
+        session.start_time = payload.start_time
     if payload.active is not None:
         session.active = payload.active
+    if payload.signup_open is not None:
+        session.signup_open = payload.signup_open
+    if payload.clear_max_players:
+        session.max_players = None
+    elif payload.max_players is not None:
+        if not (1 <= payload.max_players <= 500):
+            raise HttpError(400, "max_players must be between 1 and 500.")
+        session.max_players = payload.max_players
 
     session.save()
-    return serialize_session(session)
+    viewer_player_id = (
+        Player.objects.filter(club=club, account=request.user)
+        .values_list("id", flat=True)
+        .first()
+    )
+    return serialize_session(session, viewer_player_id=viewer_player_id)
+
+
+@router.post("/sessions/{session_uuid}/signup", auth=django_auth, response={201: SessionOut})
+def signup_for_session(request, session_uuid: UUID):
+    session, _ = require_session_member(request.user, session_uuid)
+    return Status(201, signup_for_session_service(session, request.user))
+
+
+@router.delete("/sessions/{session_uuid}/signup", auth=django_auth, response=SessionOut)
+def cancel_session_signup(request, session_uuid: UUID):
+    session, _ = require_session_member(request.user, session_uuid)
+    return cancel_session_signup_service(session, request.user)
 
 
 @router.get("/sessions/{session_uuid}/state", response=SessionStateOut)
 def get_session_state(request, session_uuid: UUID):
     session = get_object_or_404(Session.objects.select_related("club"), uuid=session_uuid)
     admin = is_club_admin(request.user, session.club)
-    return build_session_state(session, is_admin=admin)
+    member = admin or is_club_member(request.user, session.club)
+    viewer_player_id: int | None = None
+    if member and getattr(request.user, "is_authenticated", False):
+        viewer_player_id = (
+            Player.objects.filter(club=session.club, account=request.user)
+            .values_list("id", flat=True)
+            .first()
+        )
+    return build_session_state(
+        session,
+        is_admin=admin,
+        is_club_member=member,
+        viewer_player_id=viewer_player_id,
+    )
 
 
 @router.get("/sessions/{session_uuid}/summary", response=SessionSummaryOut)
@@ -504,6 +602,13 @@ def add_players_to_session(request, session_uuid: UUID, payload: AddSessionPlaye
                 )
             )
     return results
+
+
+@router.delete("/sessions/{session_uuid}/players/{player_id}", auth=django_auth)
+def remove_player_from_session(request, session_uuid: UUID, player_id: int):
+    session, _ = require_session_admin(request.user, session_uuid)
+    remove_player_from_session_service(session, player_id)
+    return {"status": "ok"}
 
 
 @router.post(

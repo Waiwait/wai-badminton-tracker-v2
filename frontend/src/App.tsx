@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useParams } from "react-router-dom";
 
+import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/context/AuthContext";
 import { GlobalAdminPage } from "@/pages/admin/GlobalAdminPage";
 import { AuthPage } from "@/pages/auth/AuthPage";
@@ -29,13 +30,34 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function RequireClubAdmin({ children }: { children: ReactNode }) {
+  const { slug = "" } = useParams<{ slug: string }>();
+  const { isAdminOf } = useAuth();
+  if (!isAdminOf(slug)) {
+    return (
+      <div className="mx-auto max-w-md rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 text-center space-y-4 shadow-xs">
+        <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+          Club admin access required
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Only club admins can manage roster, payments, or club settings.
+        </p>
+        <Link to={`/c/${slug}/sessions`} className="block">
+          <Button className="w-full">Back to sessions</Button>
+        </Link>
+      </div>
+    );
+  }
+  return <>{children}</>;
+}
+
 function HomeRedirect() {
-  const { user, isLoading, adminClubs, isSuperadmin } = useAuth();
+  const { user, isLoading, adminClubs, approvedClubs, isSuperadmin } = useAuth();
   if (isLoading) return <FullPageLoader />;
   if (!user) return <Navigate to="/login" replace />;
-  const firstAdmin = adminClubs[0];
-  if (firstAdmin) {
-    return <Navigate to={`/c/${firstAdmin.club.slug}/sessions`} replace />;
+  const firstClub = adminClubs[0] ?? approvedClubs[0];
+  if (firstClub) {
+    return <Navigate to={`/c/${firstClub.club.slug}/sessions`} replace />;
   }
   return <Navigate to={isSuperadmin ? "/superadmin" : "/onboarding"} replace />;
 }
@@ -76,9 +98,30 @@ export default function App() {
       >
         <Route index element={<Navigate to="sessions" replace />} />
         <Route path="sessions" element={<SessionsPage />} />
-        <Route path="roster" element={<RosterPage />} />
-        <Route path="payments" element={<PaymentsPage />} />
-        <Route path="settings" element={<SettingsPage />} />
+        <Route
+          path="roster"
+          element={
+            <RequireClubAdmin>
+              <RosterPage />
+            </RequireClubAdmin>
+          }
+        />
+        <Route
+          path="payments"
+          element={
+            <RequireClubAdmin>
+              <PaymentsPage />
+            </RequireClubAdmin>
+          }
+        />
+        <Route
+          path="settings"
+          element={
+            <RequireClubAdmin>
+              <SettingsPage />
+            </RequireClubAdmin>
+          }
+        />
       </Route>
 
       {/* Public / shareable session routes */}

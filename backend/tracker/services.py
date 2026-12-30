@@ -2,13 +2,15 @@ import calendar
 from collections import defaultdict
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
 from django.db.models import F, Max
 from django.utils import timezone
 from ninja.errors import HttpError
 
-from accounts.models import Club, ClubMembership
+from accounts.models import Account, Club, ClubMembership
 from engine import (
     MatchmakingWeights,
     PlayerCandidate,
@@ -50,6 +52,7 @@ from .schemas import (
     ResetSigmaOut,
     SessionOut,
     SessionPlayerOut,
+    SessionSignedUpPlayerOut,
     SessionStateOut,
     SessionSummaryOut,
     SwitchPlayersOut,
@@ -57,16 +60,78 @@ from .schemas import (
 )
 
 
-def serialize_session(session: Session) -> SessionOut:
+def get_club_today(club: Club) -> date:
+    try:
+        tz = ZoneInfo(club.timezone)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        return timezone.localdate()
+    return timezone.now().astimezone(tz).date()
+
+
+def get_session_status(
+    session: Session,
+    *,
+    club_today: date | None = None,
+) -> Literal["live", "upcoming", "past"]:
+    if session.active:
+        return "live"
+    today = club_today if club_today is not None else get_club_today(session.club)
+    if session.ended_at is not None or session.date < today:
+        return "past"
+    return "upcoming"
+
+
+def serialize_session(
+    session: Session,
+    *,
+    viewer_player_id: int | None = None,
+    club_today: date | None = None,
+    prefetched_player_sessions: list[PlayerSession] | None = None,
+) -> SessionOut:
+    if prefetched_player_sessions is not None:
+        player_sessions = prefetched_player_sessions
+    elif (
+        hasattr(session, "_prefetched_objects_cache")
+        and "player_sessions" in session._prefetched_objects_cache
+    ):
+        player_sessions = list(session._prefetched_objects_cache["player_sessions"])
+    else:
+        player_sessions = list(
+            PlayerSession.objects.filter(session=session)
+            .select_related("player")
+            .order_by("player__name")
+        )
+
+    player_sessions_sorted = sorted(player_sessions, key=lambda ps: ps.player.name.lower())
+    signed_up_players = [
+        SessionSignedUpPlayerOut(
+            player_id=ps.player_id,
+            name=ps.player.name,
+            gender=ps.player.gender,  # type: ignore[arg-type]
+        )
+        for ps in player_sessions_sorted
+    ]
+    is_signed_up = (
+        viewer_player_id is not None
+        and any(ps.player_id == viewer_player_id for ps in player_sessions_sorted)
+    )
+
     return SessionOut(
         id=session.id,
         uuid=session.uuid,
         club_slug=session.club.slug,
         club_name=session.club.name,
         date=session.date,
+        start_time=session.start_time,
         venue=session.venue,
         active=session.active,
+        status=get_session_status(session, club_today=club_today),
+        signup_open=session.signup_open,
+        max_players=session.max_players,
         max_courts=session.club.max_courts,
+        player_count=len(signed_up_players),
+        is_signed_up=is_signed_up,
+        signed_up_players=signed_up_players,
     )
 
 
@@ -126,7 +191,13 @@ def _active_match_player_ids(session: Session) -> set[int]:
     )
 
 
-def build_session_state(session: Session, *, is_admin: bool) -> SessionStateOut:
+def build_session_state(
+    session: Session,
+    *,
+    is_admin: bool,
+    is_club_member: bool = False,
+    viewer_player_id: int | None = None,
+) -> SessionStateOut:
     now = timezone.now()
 
     # Load all courts + their unfinished matches in minimal queries
@@ -293,8 +364,14 @@ def build_session_state(session: Session, *, is_admin: bool) -> SessionStateOut:
         )
 
     return SessionStateOut(
-        session=serialize_session(session),
+        session=serialize_session(
+            session,
+            viewer_player_id=viewer_player_id,
+            prefetched_player_sessions=player_sessions,
+        ),
         is_admin=is_admin,
+        is_club_member=is_club_member,
+        has_linked_player=viewer_player_id is not None,
         courts=courts_out,
         upcoming_matches=upcoming_out,
         waiting_players=waiting_out,
@@ -302,6 +379,116 @@ def build_session_state(session: Session, *, is_admin: bool) -> SessionStateOut:
         pairs=pairs_out,
         history=history_out,
     )
+
+
+def _ensure_player_removable_from_session(
+    session: Session,
+    ps: PlayerSession,
+    *,
+    self_service: bool,
+) -> None:
+    if ps.games_played > 0:
+        if self_service:
+            raise HttpError(
+                409,
+                "You have already played in this session and cannot cancel your sign-up. "
+                "Ask a club admin to pause you instead.",
+            )
+        raise HttpError(
+            409,
+            "Cannot remove a player who has already played in this session. Pause them instead.",
+        )
+
+    if ps.player_id in _active_match_player_ids(session):
+        if self_service:
+            raise HttpError(
+                409,
+                "You are currently in an active match. Ask a club admin to swap or pause you.",
+            )
+        raise HttpError(409, "Cannot remove a player who is currently in an active match.")
+
+    for top_match, _ in _top_upcoming_by_queue(session):
+        if (
+            ps.player_id in top_match.team1_player_ids
+            or ps.player_id in top_match.team2_player_ids
+        ):
+            if self_service:
+                raise HttpError(
+                    409,
+                    "You are currently queued for an upcoming match. "
+                    "Ask a club admin to swap or pause you.",
+                )
+            raise HttpError(409, "Cannot remove a player who is currently in an upcoming match.")
+
+
+def signup_for_session_service(session: Session, account: Account) -> SessionOut:
+    with transaction.atomic():
+        locked_session = Session.objects.select_for_update().select_related("club").get(
+            pk=session.pk
+        )
+        player = Player.objects.filter(club=locked_session.club, account=account).first()
+        if player is None:
+            raise HttpError(
+                400,
+                "Your account is not linked to a player profile in this club yet. "
+                "Ask a club admin to link your account in Roster & Members.",
+            )
+
+        if get_session_status(locked_session) == "past":
+            raise HttpError(400, "Cannot sign up for a past or ended session.")
+        if not locked_session.signup_open:
+            raise HttpError(400, "Sign-ups are closed for this session.")
+
+        if PlayerSession.objects.filter(session=locked_session, player=player).exists():
+            raise HttpError(409, "You are already signed up for this session.")
+
+        if locked_session.max_players is not None:
+            current_count = PlayerSession.objects.filter(session=locked_session).count()
+            if current_count >= locked_session.max_players:
+                raise HttpError(409, "This session is full.")
+
+        PlayerSession.objects.create(session=locked_session, player=player)
+        return serialize_session(locked_session, viewer_player_id=player.id)
+
+
+def cancel_session_signup_service(session: Session, account: Account) -> SessionOut:
+    with transaction.atomic():
+        locked_session = Session.objects.select_for_update().select_related("club").get(
+            pk=session.pk
+        )
+        player = Player.objects.filter(club=locked_session.club, account=account).first()
+        if player is None:
+            raise HttpError(
+                400,
+                "Your account is not linked to a player profile in this club yet.",
+            )
+
+        if get_session_status(locked_session) == "past":
+            raise HttpError(400, "Cannot cancel sign-up for a past or ended session.")
+        if not locked_session.signup_open:
+            raise HttpError(
+                400,
+                "Sign-ups are closed for this session. Contact a club admin to make changes.",
+            )
+
+        ps = PlayerSession.objects.filter(session=locked_session, player=player).first()
+        if ps is None:
+            raise HttpError(404, "You are not signed up for this session.")
+
+        _ensure_player_removable_from_session(locked_session, ps, self_service=True)
+        ps.delete()
+        return serialize_session(locked_session, viewer_player_id=player.id)
+
+
+def remove_player_from_session_service(session: Session, player_id: int) -> None:
+    with transaction.atomic():
+        locked_session = Session.objects.select_for_update().get(pk=session.pk)
+        ps = PlayerSession.objects.filter(session=locked_session, player_id=player_id).first()
+        if ps is None:
+            raise HttpError(404, "Player is not in this session.")
+
+        _ensure_player_removable_from_session(locked_session, ps, self_service=False)
+        ps.delete()
 
 
 def _played_history_for_session(
