@@ -1,8 +1,15 @@
+import base64
 import json
+import re
+import time
+from datetime import timedelta
+from urllib.parse import parse_qs, urlparse
 
 import pytest
+from django.core import mail
+from django.utils import timezone
 
-from accounts.models import Account, Club, ClubMembership
+from accounts.models import Account, Club, ClubMembership, EmailLoginChallenge
 from tracker.models import Player
 
 
@@ -14,51 +21,266 @@ def patch_json(client, url: str, data: dict):
     return client.patch(url, data=json.dumps(data), content_type="application/json")
 
 
+def make_fake_id_token(claims: dict) -> str:
+    header = base64.urlsafe_b64encode(json.dumps({"alg": "RS256"}).encode()).rstrip(b"=").decode()
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+    return f"{header}.{payload}.fake-signature"
 @pytest.mark.django_db
-def test_signup_login_logout_and_me(client):
-    resp = post_json(
+def test_password_signup_and_login_endpoints_are_removed(client):
+    signup_resp = post_json(
         client,
         "/api/accounts/signup",
-        {
-            "email": "Owner@Example.com",
-            "password": "StrongPassword123!",
-            "display_name": "Wai",
-        },
+        {"email": "a@example.com", "password": "StrongPassword123!"},
     )
-    assert resp.status_code == 201
-    body = resp.json()
+    login_resp = post_json(
+        client,
+        "/api/accounts/login",
+        {"email": "a@example.com", "password": "StrongPassword123!"},
+    )
+    assert signup_resp.status_code == 404
+    assert login_resp.status_code == 404
+
+
+@pytest.mark.django_db
+def test_auth_config_reflects_enabled_providers(client, settings):
+    settings.GOOGLE_CLIENT_ID = ""
+    settings.GOOGLE_CLIENT_SECRET = ""
+    resp = client.get("/api/accounts/auth-config")
+    assert resp.status_code == 200
+    assert resp.json() == {"google_enabled": False, "email_enabled": True}
+
+    settings.GOOGLE_CLIENT_ID = "client-id.apps.googleusercontent.com"
+    settings.GOOGLE_CLIENT_SECRET = "client-secret"
+    resp = client.get("/api/accounts/auth-config")
+    assert resp.status_code == 200
+    assert resp.json() == {"google_enabled": True, "email_enabled": True}
+
+
+@pytest.mark.django_db
+def test_passwordless_email_code_login_logout_and_profile_update(client):
+    mail.outbox.clear()
+
+    # Invalid email rejected
+    bad_email = post_json(client, "/api/accounts/email/request", {"email": "not-an-email"})
+    assert bad_email.status_code == 400
+
+    # Request challenge
+    req_resp = post_json(client, "/api/accounts/email/request", {"email": "Owner@Example.com"})
+    assert req_resp.status_code == 200
+    assert req_resp.json()["status"] == "sent"
+    assert len(mail.outbox) == 1
+
+    sent = mail.outbox[0]
+    assert sent.to == ["owner@example.com"]
+    code_match = re.search(r"\b(\d{6})\b", sent.subject)
+    assert code_match is not None
+    code = code_match.group(1)
+
+    # Immediate resend hits cooldown
+    resend_too_fast = post_json(
+        client, "/api/accounts/email/request", {"email": "owner@example.com"}
+    )
+    assert resend_too_fast.status_code == 429
+
+    # Wrong code fails
+    wrong = post_json(
+        client,
+        "/api/accounts/email/verify",
+        {"email": "owner@example.com", "code": "000000" if code != "000000" else "999999"},
+    )
+    assert wrong.status_code == 400
+
+    # Valid code signs in and creates verified passwordless account
+    verify_resp = post_json(
+        client,
+        "/api/accounts/email/verify",
+        {"email": "OWNER@example.com", "code": f"{code[:3]} {code[3:]}"},
+    )
+    assert verify_resp.status_code == 200
+    body = verify_resp.json()
     assert body["email"] == "owner@example.com"
-    assert body["display_name"] == "Wai"
-    assert body["email_verified"] is False
+    assert body["email_verified"] is True
     assert body["is_superuser"] is False
     assert body["can_create_clubs"] is False
 
-    # Duplicate email rejected
-    dup = post_json(
-        client,
-        "/api/accounts/signup",
-        {"email": "owner@example.com", "password": "StrongPassword123!"},
-    )
-    assert dup.status_code == 409
+    account = Account.objects.get(email="owner@example.com")
+    assert not account.has_usable_password()
 
-    # Authenticated /me
-    me = client.get("/api/accounts/me")
-    assert me.status_code == 200
-    assert me.json()["email"] == "owner@example.com"
+    # Replaying the same code fails (single-use)
+    replay = post_json(
+        client,
+        "/api/accounts/email/verify",
+        {"email": "owner@example.com", "code": code},
+    )
+    assert replay.status_code == 400
+
+    # Authenticated /me & PATCH /me display_name
+    me_resp = client.get("/api/accounts/me")
+    assert me_resp.status_code == 200
+    assert me_resp.json()["email"] == "owner@example.com"
+
+    patch_resp = patch_json(client, "/api/accounts/me", {"display_name": "Wai"})
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["display_name"] == "Wai"
 
     # Logout invalidates session
     out = client.post("/api/accounts/logout")
     assert out.status_code == 200
     assert client.get("/api/accounts/me").status_code == 401
 
-    # Login restores session
-    login_resp = post_json(
-        client,
-        "/api/accounts/login",
-        {"email": "OWNER@example.com", "password": "StrongPassword123!"},
+
+@pytest.mark.django_db
+def test_passwordless_magic_link_and_expiry_and_bruteforce_lockout(client, settings):
+    settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
+    settings.EMAIL_LOGIN_MAX_CODE_ATTEMPTS = 2
+    mail.outbox.clear()
+
+    resp = post_json(client, "/api/accounts/email/request", {"email": "magic@example.com"})
+    assert resp.status_code == 200
+    assert len(mail.outbox) == 1
+
+    url_match = re.search(r"https?://[^\s]+/auth/verify\?token=([A-Za-z0-9_\-%]+)", mail.outbox[0].body)
+    assert url_match is not None
+    parsed = urlparse(url_match.group(0))
+    token = parse_qs(parsed.query)["token"][0]
+
+    # Verify via magic link token
+    verify_resp = post_json(client, "/api/accounts/email/verify", {"token": token})
+    assert verify_resp.status_code == 200
+    assert verify_resp.json()["email"] == "magic@example.com"
+    assert verify_resp.json()["email_verified"] is True
+
+    # Replay magic link fails
+    assert post_json(client, "/api/accounts/email/verify", {"token": token}).status_code == 400
+
+    # Expired challenge cannot be verified
+    mail.outbox.clear()
+    post_json(client, "/api/accounts/email/request", {"email": "expired@example.com"})
+    expired_match = re.search(r"https?://[^\s]+/auth/verify\?token=([A-Za-z0-9_\-%]+)", mail.outbox[0].body)
+    expired_token = parse_qs(urlparse(expired_match.group(0)).query)["token"][0]
+    EmailLoginChallenge.objects.filter(email="expired@example.com").update(
+        expires_at=timezone.now() - timedelta(minutes=1)
     )
-    assert login_resp.status_code == 200
-    assert login_resp.json()["email"] == "owner@example.com"
+    assert post_json(client, "/api/accounts/email/verify", {"token": expired_token}).status_code == 400
+
+    # Brute-force lockout invalidates challenge after max attempts
+    mail.outbox.clear()
+    post_json(client, "/api/accounts/email/request", {"email": "lockout@example.com"})
+    code = re.search(r"\b(\d{6})\b", mail.outbox[0].subject).group(1)
+    bad_code = "000000" if code != "000000" else "999999"
+
+    assert post_json(
+        client, "/api/accounts/email/verify", {"email": "lockout@example.com", "code": bad_code}
+    ).status_code == 400
+    assert post_json(
+        client, "/api/accounts/email/verify", {"email": "lockout@example.com", "code": bad_code}
+    ).status_code == 400
+    # Even the correct code is now invalidated
+    assert post_json(
+        client, "/api/accounts/email/verify", {"email": "lockout@example.com", "code": code}
+    ).status_code == 400
+
+
+@pytest.mark.django_db
+def test_google_oauth_start_callback_linking_and_security(client, settings, monkeypatch):
+    # Unconfigured Google OAuth redirects to login error
+    settings.GOOGLE_CLIENT_ID = ""
+    settings.GOOGLE_CLIENT_SECRET = ""
+    unconf = client.get("/api/accounts/google/start")
+    assert unconf.status_code == 302
+    assert "/login?error=google_not_configured" in unconf["Location"]
+
+    # Configure Google OAuth
+    settings.GOOGLE_CLIENT_ID = "test-google-client-id"
+    settings.GOOGLE_CLIENT_SECRET = "test-google-client-secret"
+
+    # Start OAuth with an unsafe open-redirect `next` (should be sanitized to "/")
+    start = client.get("/api/accounts/google/start?next=https://evil.example/phish")
+    assert start.status_code == 302
+    auth_url = urlparse(start["Location"])
+    assert auth_url.netloc == "accounts.google.com"
+    qs = parse_qs(auth_url.query)
+    assert qs["client_id"] == ["test-google-client-id"]
+    assert qs["code_challenge_method"] == ["S256"]
+    assert qs["state"][0]
+
+    # Mismatched state is rejected
+    bad_state = client.get("/api/accounts/google/callback?code=abc&state=wrong-state")
+    assert bad_state.status_code == 302
+    assert "/login?error=google_state_mismatch" in bad_state["Location"]
+    assert client.get("/api/accounts/me").status_code == 401
+
+    # Restart OAuth with a valid relative `next` path
+    start2 = client.get("/api/accounts/google/start?next=/onboarding")
+    state2 = parse_qs(urlparse(start2["Location"]).query)["state"][0]
+
+    fake_id_token = make_fake_id_token(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": "test-google-client-id",
+            "exp": int(time.time()) + 3600,
+            "sub": "google-sub-12345",
+            "email": "GooglePlayer@Example.com",
+            "email_verified": True,
+            "name": "Alex Chen",
+        }
+    )
+    monkeypatch.setattr(
+        "accounts.api.exchange_google_code",
+        lambda **kwargs: {"id_token": fake_id_token, "access_token": "tok"},
+    )
+
+    callback = client.get(f"/api/accounts/google/callback?code=valid-code&state={state2}")
+    assert callback.status_code == 302
+    assert callback["Location"].endswith("/onboarding")
+
+    me = client.get("/api/accounts/me")
+    assert me.status_code == 200
+    assert me.json()["email"] == "googleplayer@example.com"
+    assert me.json()["display_name"] == "Alex Chen"
+    assert me.json()["email_verified"] is True
+
+    account = Account.objects.get(email="googleplayer@example.com")
+    assert account.google_sub == "google-sub-12345"
+    assert not account.has_usable_password()
+
+    # Existing email-only account seamlessly links google_sub on Google sign-in
+    client.post("/api/accounts/logout")
+    existing = Account.objects.create_user(email="existing@example.com", password=None)
+
+    start3 = client.get("/api/accounts/google/start")
+    state3 = parse_qs(urlparse(start3["Location"]).query)["state"][0]
+    link_id_token = make_fake_id_token(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": "test-google-client-id",
+            "exp": int(time.time()) + 3600,
+            "sub": "google-sub-existing",
+            "email": "existing@example.com",
+            "email_verified": True,
+            "name": "Existing User",
+        }
+    )
+    monkeypatch.setattr(
+        "accounts.api.exchange_google_code",
+        lambda **kwargs: {"id_token": link_id_token, "access_token": "tok"},
+    )
+    cb3 = client.get(f"/api/accounts/google/callback?code=valid-code&state={state3}")
+    assert cb3.status_code == 302
+    assert cb3["Location"].endswith("/")
+
+    existing.refresh_from_db()
+    assert existing.google_sub == "google-sub-existing"
+    assert existing.email_verified is True
+    assert existing.display_name == "Existing User"
+    assert Account.objects.filter(email="existing@example.com").count() == 1
+
+    # User cancelling Google consent redirects cleanly
+    start4 = client.get("/api/accounts/google/start")
+    assert start4.status_code == 302
+    cancelled = client.get("/api/accounts/google/callback?error=access_denied")
+    assert cancelled.status_code == 302
+    assert "/login?error=google_cancelled" in cancelled["Location"]
 
 
 @pytest.mark.django_db
@@ -66,8 +288,9 @@ def test_club_creation_join_request_and_admin_player_linking(client):
     # 1. Owner with club creator permission creates a club
     owner = Account.objects.create_user(
         email="owner@club.com",
-        password="StrongPassword123!",
+        password=None,
         display_name="Club Owner",
+        email_verified=True,
         can_create_clubs=True,
     )
     client.force_login(owner)
@@ -92,11 +315,12 @@ def test_club_creation_join_request_and_admin_player_linking(client):
     assert alice_player.account is None
     assert alice_player.verified is False
 
-    # 2. Alice signs up and requests to join the club
+    # 2. Alice signs in and requests to join the club
     alice = Account.objects.create_user(
         email="alice@example.com",
-        password="StrongPassword123!",
+        password=None,
         display_name="Alice",
+        email_verified=True,
     )
     client.force_login(alice)
 
@@ -147,9 +371,9 @@ def test_club_creation_join_request_and_admin_player_linking(client):
 
 @pytest.mark.django_db
 def test_admin_cannot_link_player_from_another_club_or_already_claimed(client):
-    owner_a = Account.objects.create_user(email="a@club.com", password="StrongPassword123!")
-    member = Account.objects.create_user(email="m@club.com", password="StrongPassword123!")
-    other_member = Account.objects.create_user(email="o@club.com", password="StrongPassword123!")
+    owner_a = Account.objects.create_user(email="a@club.com", password=None)
+    member = Account.objects.create_user(email="m@club.com", password=None)
+    other_member = Account.objects.create_user(email="o@club.com", password=None)
 
     club_a = Club.objects.create(name="Club A", slug="club-a")
     club_b = Club.objects.create(name="Club B", slug="club-b")

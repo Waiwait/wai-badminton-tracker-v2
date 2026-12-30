@@ -19,7 +19,7 @@ def backfill_can_create_clubs(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("accounts", "0001_initial"),
+        ("accounts", "0002_passwordless_google_auth"),
     ]
 
     operations = [

@@ -8,10 +8,11 @@ import {
   LogOut,
   Plus,
   Shield,
+  UserCheck,
   UserPlus,
 } from "lucide-react";
 
-import { createClub, requestJoinClub } from "@/api/accounts";
+import { createClub, requestJoinClub, updateMe } from "@/api/accounts";
 import { ApiError } from "@/api/client";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -30,9 +31,12 @@ function toSlug(raw: string): string {
 }
 
 export function OnboardingPage() {
-  const { user, isSuperadmin, canCreateClubs, refreshUser, logout } = useAuth();
+  const { user, isSuperadmin, canCreateClubs, setUser, refreshUser, logout } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
+
+  const [displayName, setDisplayName] = useState(user?.display_name ?? "");
+  const [savingName, setSavingName] = useState(false);
 
   const [clubName, setClubName] = useState("");
   const [customSlug, setCustomSlug] = useState("");
@@ -43,6 +47,22 @@ export function OnboardingPage() {
   const [joining, setJoining] = useState(false);
 
   const effectiveSlug = customSlug.trim() ? toSlug(customSlug) : toSlug(clubName);
+
+  async function handleSaveDisplayName(e: FormEvent) {
+    e.preventDefault();
+    const cleaned = displayName.trim();
+    if (!cleaned) return;
+    setSavingName(true);
+    try {
+      const updated = await updateMe({ display_name: cleaned });
+      setUser(updated);
+      notify("Display name saved");
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : "Could not save display name", "error");
+    } finally {
+      setSavingName(false);
+    }
+  }
 
   async function handleCreateClub(e: FormEvent) {
     e.preventDefault();
@@ -92,7 +112,9 @@ export function OnboardingPage() {
               <span className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 block leading-tight">
                 Wai Badminton Tracker
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">{user?.email}</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {user?.display_name ? `${user.display_name} · ${user.email}` : user?.email}
+              </span>
             </div>
           </div>
 
@@ -133,6 +155,30 @@ export function OnboardingPage() {
               : "Open an existing club console or request to join a club."}
           </p>
         </div>
+
+        {user && !user.display_name && (
+          <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-5 shadow-2xs">
+            <form
+              onSubmit={handleSaveDisplayName}
+              className="flex flex-col sm:flex-row sm:items-end gap-3"
+            >
+              <div className="flex-1">
+                <Input
+                  label="Add your display name (optional)"
+                  name="display_name"
+                  placeholder="e.g. Alex Chen"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  autoComplete="name"
+                />
+              </div>
+              <Button type="submit" variant="secondary" loading={savingName}>
+                <UserCheck className="h-4 w-4" />
+                Save name
+              </Button>
+            </form>
+          </section>
+        )}
 
         {memberships.length > 0 && (
           <section className="space-y-3">

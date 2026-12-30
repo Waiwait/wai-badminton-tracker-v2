@@ -18,7 +18,7 @@ export default defineConfig(({ command }) => ({
     proxy: {
       "/api": {
         target: backendTarget,
-        changeOrigin: true,
+        changeOrigin: false,
       },
       "/admin": {
         target: backendTarget,

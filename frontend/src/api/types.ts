@@ -66,6 +66,11 @@ export interface GlobalClubAdmin {
   owners: string[];
 }
 
+export interface AuthConfig {
+  google_enabled: boolean;
+  email_enabled: boolean;
+}
+
 export interface ClubMemberAdmin {
   id: number;
   account_id: number;
