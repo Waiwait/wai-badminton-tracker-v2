@@ -159,9 +159,9 @@ export function AdminControlsPanel({
   }
 
   return (
-    <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs overflow-hidden">
+    <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-xs overflow-hidden">
       {/* Tabs */}
-      <div className="grid grid-cols-3 border-b border-slate-100 bg-slate-50/60 p-1.5 gap-1">
+      <div className="grid grid-cols-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/70 p-1.5 gap-1">
         {(
           [
             { id: "players", label: `Waiting (${state.waiting_players.length})` },
@@ -176,8 +176,8 @@ export function AdminControlsPanel({
             className={cn(
               "rounded-xl py-2 text-xs font-semibold transition-all cursor-pointer",
               activeTab === t.id
-                ? "bg-white text-slate-900 shadow-2xs"
-                : "text-slate-500 hover:text-slate-800"
+                ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-slate-100"
+                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
             )}
           >
             {t.label}
@@ -195,26 +195,26 @@ export function AdminControlsPanel({
 
             {/* Waiting Players */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-400">
+              <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                 <span>Waiting ({state.waiting_players.length})</span>
                 <span>Played</span>
               </div>
 
               {state.waiting_players.length === 0 ? (
-                <p className="rounded-xl bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+                <p className="rounded-xl bg-slate-50 dark:bg-slate-900/60 px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
                   No waiting players. Check in members from your roster.
                 </p>
               ) : (
-                <div className="divide-y divide-slate-100 rounded-xl border border-slate-100 max-h-80 overflow-y-auto">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800 max-h-80 overflow-y-auto">
                   {state.waiting_players.map((p) => (
                     <div
                       key={p.player_session_id}
-                      className="flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-slate-50/70"
+                      className="flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                     >
                       <PlayerChip name={p.name} gender={p.gender} mu={p.mu} />
                       <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className="text-xs text-slate-400 tabular-nums"
+                          className="text-xs text-slate-400 dark:text-slate-500 tabular-nums"
                           title="Games played / total rounds"
                         >
                           {p.games_played}/{p.games_played + p.games_skipped}
@@ -226,7 +226,7 @@ export function AdminControlsPanel({
                           }
                           title={`Pause ${p.name}`}
                           aria-label={`Pause ${p.name}`}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-amber-50 hover:text-amber-700 transition-colors cursor-pointer"
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-amber-50 hover:text-amber-700 dark:hover:bg-amber-500/15 dark:hover:text-amber-300 transition-colors cursor-pointer"
                         >
                           <Pause className="h-3.5 w-3.5" />
                         </button>
@@ -240,10 +240,10 @@ export function AdminControlsPanel({
             {/* Paused Players */}
             {state.paused_players.length > 0 && (
               <div className="space-y-2 pt-1">
-                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                   Paused ({state.paused_players.length})
                 </div>
-                <div className="divide-y divide-slate-100 rounded-xl border border-slate-100 bg-slate-50/50">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50">
                   {state.paused_players.map((p) => (
                     <div
                       key={p.player_session_id}
@@ -259,7 +259,7 @@ export function AdminControlsPanel({
                         onClick={() =>
                           pauseMutation.mutate({ playerId: p.player_id, pause: false })
                         }
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-brand-700 hover:bg-brand-50 dark:text-brand-400 dark:hover:bg-brand-500/15 cursor-pointer"
                       >
                         <Play className="h-3 w-3" />
                         Resume
@@ -321,7 +321,7 @@ export function AdminControlsPanel({
             </form>
 
             {state.pairs.length > 0 && (
-              <div className="divide-y divide-slate-100 rounded-xl border border-slate-100">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800">
                 {state.pairs.map((pair) => (
                   <div
                     key={`${pair.kind}-${pair.id}`}
@@ -333,7 +333,7 @@ export function AdminControlsPanel({
                         gender={pair.player1_gender}
                         compact
                       />
-                      <span className="text-slate-400">&amp;</span>
+                      <span className="text-slate-400 dark:text-slate-500">&amp;</span>
                       {pair.kind === "pair" && pair.player2_name && pair.player2_gender ? (
                         <PlayerChip
                           name={pair.player2_name}
@@ -353,7 +353,7 @@ export function AdminControlsPanel({
                         deletePairMutation.mutate({ id: pair.id, kind: pair.kind })
                       }
                       aria-label="Remove pairing"
-                      className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                      className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -366,7 +366,7 @@ export function AdminControlsPanel({
 
         {activeTab === "swap" && (
           <form onSubmit={handleSwapSubmit} className="space-y-3">
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               Replace a player currently on court or in the upcoming queue with a waiting player.
             </p>
 

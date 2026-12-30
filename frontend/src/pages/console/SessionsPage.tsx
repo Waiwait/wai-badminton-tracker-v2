@@ -108,8 +108,8 @@ export function SessionsPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Sessions</h1>
-          <p className="text-sm text-slate-500">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Sessions</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             Start tonight&apos;s club session, share the live court board, or review past results.
           </p>
         </div>
@@ -127,24 +127,26 @@ export function SessionsPage() {
 
       {/* Active Session Hero */}
       {isLoading ? (
-        <div className="rounded-2xl bg-white border border-slate-200 p-6 animate-pulse space-y-3">
-          <div className="h-4 w-28 rounded bg-slate-200" />
-          <div className="h-6 w-56 rounded bg-slate-200" />
-          <div className="h-10 w-40 rounded-xl bg-slate-100" />
+        <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 animate-pulse space-y-3">
+          <div className="h-4 w-28 rounded bg-slate-200 dark:bg-slate-800" />
+          <div className="h-6 w-56 rounded bg-slate-200 dark:bg-slate-800" />
+          <div className="h-10 w-40 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
         </div>
       ) : activeSession ? (
-        <section className="rounded-2xl bg-white border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-5">
+        <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-xs p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1.5">
               <Badge tone="brand">Active Session</Badge>
-              <h2 className="text-xl font-bold text-slate-900">{activeSession.venue}</h2>
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-500">
+              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                {activeSession.venue}
+              </h2>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
-                  <Calendar className="h-4 w-4 text-slate-400" />
+                  <Calendar className="h-4 w-4 text-slate-400 dark:text-slate-500" />
                   {formatSessionDate(activeSession.date)}
                 </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="h-4 w-4 text-slate-400" />
+                  <MapPin className="h-4 w-4 text-slate-400 dark:text-slate-500" />
                   Up to {activeSession.max_courts} courts
                 </span>
               </div>
@@ -187,13 +189,15 @@ export function SessionsPage() {
           </div>
         </section>
       ) : (
-        <section className="rounded-2xl bg-white border border-dashed border-slate-300 p-8 text-center space-y-4">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
+        <section className="rounded-2xl bg-white dark:bg-surface border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
             <Calendar className="h-6 w-6" />
           </div>
           <div className="space-y-1 max-w-sm mx-auto">
-            <h2 className="text-base font-semibold text-slate-900">No active session right now</h2>
-            <p className="text-sm text-slate-500">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              No active session right now
+            </h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
               Start a session to open courts, check in waiting players, and run fair matchmaking.
             </p>
           </div>
@@ -212,24 +216,32 @@ export function SessionsPage() {
       {/* Past Sessions */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-slate-700">Past sessions</h2>
-          <span className="text-xs text-slate-400 tabular-nums">{pastSessions.length} total</span>
+          <h2 className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+            Past sessions
+          </h2>
+          <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+            {pastSessions.length} total
+          </span>
         </div>
 
         {pastSessions.length === 0 ? (
-          <div className="rounded-2xl bg-white border border-slate-200/80 px-5 py-6 text-sm text-slate-500 text-center">
+          <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/80 dark:border-slate-800 px-5 py-6 text-sm text-slate-500 dark:text-slate-400 text-center">
             Completed sessions will appear here with their leaderboards.
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
             {pastSessions.map((session) => (
               <div
                 key={session.id}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 hover:bg-slate-50/70 transition-colors"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
               >
                 <div className="space-y-0.5">
-                  <div className="font-medium text-slate-900">{session.venue}</div>
-                  <div className="text-xs text-slate-500">{formatSessionDate(session.date)}</div>
+                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                    {session.venue}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    {formatSessionDate(session.date)}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">

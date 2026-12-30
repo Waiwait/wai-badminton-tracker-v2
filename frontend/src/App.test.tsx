@@ -5,6 +5,7 @@ import { afterEach, vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/Toast";
 import { AuthProvider } from "@/context/AuthContext";
+import { THEME_STORAGE_KEY, ThemeProvider } from "@/context/ThemeContext";
 import App from "./App";
 
 function renderApp(initialEntries: string[] = ["/"]) {
@@ -13,20 +14,24 @@ function renderApp(initialEntries: string[] = ["/"]) {
   });
 
   return render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={initialEntries}>
-        <ToastProvider>
-          <AuthProvider>
-            <App />
-          </AuthProvider>
-        </ToastProvider>
-      </MemoryRouter>
-    </QueryClientProvider>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={initialEntries}>
+          <ToastProvider>
+            <AuthProvider>
+              <App />
+            </AuthProvider>
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ThemeProvider>
   );
 }
 
 afterEach(() => {
   vi.restoreAllMocks();
+  window.localStorage.clear();
+  document.documentElement.classList.remove("dark");
 });
 
 describe("App routing and console shell", () => {
@@ -346,5 +351,61 @@ describe("App routing and console shell", () => {
     expect(await screen.findByText("London Smash · Summary")).toBeInTheDocument();
     expect(screen.getByText("Alice")).toBeInTheDocument();
     expect(screen.getByText("100%")).toBeInTheDocument();
+  });
+});
+
+describe("Theme (dark mode default)", () => {
+  function mockUnauthenticatedLoginFetch() {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/auth-config")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ google_enabled: true, email_enabled: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+  }
+
+  it("enables dark mode by default and allows toggling to light mode", async () => {
+    mockUnauthenticatedLoginFetch();
+
+    renderApp(["/login"]);
+    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+
+    const toLightBtn = screen.getByRole("button", { name: "Switch to light mode" });
+    fireEvent.click(toLightBtn);
+
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+
+    const toDarkBtn = screen.getByRole("button", { name: "Switch to dark mode" });
+    fireEvent.click(toDarkBtn);
+
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+  });
+
+  it("restores light mode when explicitly saved in localStorage", async () => {
+    window.localStorage.setItem(THEME_STORAGE_KEY, "light");
+    mockUnauthenticatedLoginFetch();
+
+    renderApp(["/login"]);
+    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(screen.getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
   });
 });

@@ -114,13 +114,15 @@ export function AddSessionPlayersModal({
       description="Add club members to tonight's session or register a walk-in player."
     >
       <div className="space-y-4">
-        <div className="inline-flex w-full rounded-xl bg-slate-100 p-1">
+        <div className="inline-flex w-full rounded-xl bg-slate-100 dark:bg-slate-800/90 p-1">
           <button
             type="button"
             onClick={() => setMode("roster")}
             className={cn(
               "flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer",
-              mode === "roster" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"
+              mode === "roster"
+                ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                : "text-slate-600 dark:text-slate-400 dark:hover:text-slate-200"
             )}
           >
             From roster ({available.length})
@@ -130,7 +132,9 @@ export function AddSessionPlayersModal({
             onClick={() => setMode("new")}
             className={cn(
               "flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer",
-              mode === "new" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"
+              mode === "new"
+                ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                : "text-slate-600 dark:text-slate-400 dark:hover:text-slate-200"
             )}
           >
             New walk-in player
@@ -141,13 +145,13 @@ export function AddSessionPlayersModal({
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400 dark:text-slate-500" />
                 <input
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search roster..."
-                  className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 text-sm focus:border-brand-600 focus:outline-none"
+                  className="h-9 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-9 pr-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none"
                 />
               </div>
               {filtered.length > 0 && (
@@ -157,11 +161,13 @@ export function AddSessionPlayersModal({
               )}
             </div>
 
-            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200">
+            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
               {isLoading ? (
-                <div className="p-4 text-center text-xs text-slate-400">Loading roster...</div>
+                <div className="p-4 text-center text-xs text-slate-400 dark:text-slate-500">
+                  Loading roster...
+                </div>
               ) : filtered.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500">
+                <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
                   {available.length === 0
                     ? "Everyone in the club roster is already checked in."
                     : "No matching players."}
@@ -176,7 +182,9 @@ export function AddSessionPlayersModal({
                       onClick={() => toggleId(p.id)}
                       className={cn(
                         "w-full flex items-center justify-between px-3.5 py-2.5 text-left transition-colors cursor-pointer",
-                        checked ? "bg-brand-50/70" : "hover:bg-slate-50"
+                        checked
+                          ? "bg-brand-50/70 dark:bg-brand-500/15"
+                          : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
                       )}
                     >
                       <PlayerChip name={p.name} gender={p.gender} mu={p.mu} />
@@ -184,8 +192,8 @@ export function AddSessionPlayersModal({
                         className={cn(
                           "flex h-5 w-5 items-center justify-center rounded-md border transition-colors",
                           checked
-                            ? "border-brand-700 bg-brand-700 text-white"
-                            : "border-slate-300 bg-white text-transparent"
+                            ? "border-brand-700 bg-brand-700 dark:border-brand-500 dark:bg-brand-600 text-white"
+                            : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-transparent"
                         )}
                       >
                         <Check className="h-3 w-3 stroke-[3]" />

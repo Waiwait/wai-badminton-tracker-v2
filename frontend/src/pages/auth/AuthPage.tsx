@@ -13,6 +13,7 @@ import { ApiError } from "@/api/client";
 import type { Account } from "@/api/types";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useAuth } from "@/context/AuthContext";
 
 const OAUTH_ERROR_MESSAGES: Record<string, string> = {
@@ -27,7 +28,7 @@ const OAUTH_ERROR_MESSAGES: Record<string, string> = {
 
 export function BrandMark() {
   return (
-    <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-brand-700 text-white shadow-xs">
+    <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-brand-700 dark:bg-brand-600 text-white shadow-xs">
       <svg
         viewBox="0 0 24 24"
         fill="none"
@@ -187,17 +188,21 @@ export function AuthPage() {
   }
 
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-canvas">
+    <main className="relative min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-canvas">
+      <div className="absolute top-4 right-4">
+        <ThemeToggle />
+      </div>
+
       <div className="w-full max-w-sm space-y-6">
         <div className="text-center space-y-3">
           <div className="flex justify-center">
             <BrandMark />
           </div>
           <div className="space-y-1">
-            <h1 className="text-2xl font-bold text-slate-900">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
               {step === "verify" ? "Check your email" : "Sign in to Wai Badminton"}
             </h1>
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-slate-500 dark:text-slate-400">
               {step === "verify"
                 ? `We sent a magic link and 6-digit code to ${email.trim()}.`
                 : "Passwordless sign-in for club organizers and members."}
@@ -205,13 +210,13 @@ export function AuthPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs p-6 space-y-5">
+        <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-xs p-6 space-y-5">
           {step === "email" ? (
             <>
               {googleEnabled && (
                 <a
                   href={getGoogleLoginUrl(nextParam ?? undefined)}
-                  className="inline-flex w-full h-11 items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-800 shadow-2xs transition-all duration-150 hover:bg-slate-50 hover:border-slate-300 active:bg-slate-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-slate-400/30"
+                  className="inline-flex w-full h-11 items-center justify-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 px-4 text-sm font-medium text-slate-800 dark:text-slate-100 shadow-2xs transition-all duration-150 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600 active:bg-slate-100 dark:active:bg-slate-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-slate-400/30"
                 >
                   <GoogleMark />
                   Continue with Google
@@ -221,10 +226,12 @@ export function AuthPage() {
               {googleEnabled && emailEnabled && (
                 <div className="relative">
                   <div className="absolute inset-0 flex items-center" aria-hidden="true">
-                    <div className="w-full border-t border-slate-200" />
+                    <div className="w-full border-t border-slate-200 dark:border-slate-800" />
                   </div>
                   <div className="relative flex justify-center text-xs">
-                    <span className="bg-white px-2.5 text-slate-400">or continue with email</span>
+                    <span className="bg-white dark:bg-surface px-2.5 text-slate-400 dark:text-slate-500">
+                      or continue with email
+                    </span>
                   </div>
                 </div>
               )}
@@ -245,7 +252,7 @@ export function AuthPage() {
                   {error && (
                     <div
                       role="alert"
-                      className="rounded-xl bg-rose-50 border border-rose-200/80 px-3.5 py-2.5 text-xs text-rose-700"
+                      className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
                     >
                       {error}
                     </div>
@@ -261,7 +268,7 @@ export function AuthPage() {
               {!emailEnabled && error && (
                 <div
                   role="alert"
-                  className="rounded-xl bg-rose-50 border border-rose-200/80 px-3.5 py-2.5 text-xs text-rose-700"
+                  className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
                 >
                   {error}
                 </div>
@@ -270,7 +277,7 @@ export function AuthPage() {
               {!googleEnabled && !emailEnabled && (
                 <div
                   role="alert"
-                  className="rounded-xl bg-amber-50 border border-amber-200/80 px-3.5 py-3 text-xs text-amber-800 space-y-1"
+                  className="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 px-3.5 py-3 text-xs text-amber-800 dark:text-amber-300 space-y-1"
                 >
                   <p className="font-semibold">Sign-in provider not configured</p>
                   <p>
@@ -283,7 +290,7 @@ export function AuthPage() {
             </>
           ) : (
             <form onSubmit={handleVerifyCode} className="space-y-4">
-              <div className="rounded-xl bg-brand-50/70 border border-brand-100 px-3.5 py-3 text-xs text-brand-900">
+              <div className="rounded-xl bg-brand-50/70 dark:bg-brand-500/15 border border-brand-100 dark:border-brand-500/30 px-3.5 py-3 text-xs text-brand-900 dark:text-brand-200">
                 Click the magic link in your email to sign in instantly, or enter the 6-digit code
                 below.
               </div>
@@ -303,7 +310,7 @@ export function AuthPage() {
               />
 
               {info && (
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200/80 px-3.5 py-2.5 text-xs text-emerald-700">
+                <div className="rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-500/30 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
                   {info}
                 </div>
               )}
@@ -311,7 +318,7 @@ export function AuthPage() {
               {error && (
                 <div
                   role="alert"
-                  className="rounded-xl bg-rose-50 border border-rose-200/80 px-3.5 py-2.5 text-xs text-rose-700"
+                  className="rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
                 >
                   {error}
                 </div>
@@ -329,7 +336,7 @@ export function AuthPage() {
                     setError(null);
                     setInfo(null);
                   }}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   Use another email
@@ -339,7 +346,7 @@ export function AuthPage() {
                   type="button"
                   disabled={resendCooldown > 0 || submitting}
                   onClick={handleResend}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-brand-700 hover:text-brand-800 disabled:text-slate-400 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-brand-700 dark:text-brand-400 hover:text-brand-800 dark:hover:text-brand-300 disabled:text-slate-400 dark:disabled:text-slate-600 disabled:cursor-not-allowed cursor-pointer"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend email"}
@@ -349,7 +356,7 @@ export function AuthPage() {
           )}
         </div>
 
-        <p className="text-center text-xs text-slate-500">
+        <p className="text-center text-xs text-slate-500 dark:text-slate-400">
           No password required — we&apos;ll automatically create your account on first sign-in.
         </p>
       </div>

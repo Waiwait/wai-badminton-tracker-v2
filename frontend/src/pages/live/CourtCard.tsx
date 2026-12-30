@@ -34,7 +34,9 @@ function MatchTimer({ initialSeconds, startedAt }: { initialSeconds: number; sta
     <span
       className={cn(
         "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-mono font-medium tabular-nums",
-        isLong ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"
+        isLong
+          ? "bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+          : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
       )}
     >
       <Clock className="h-3 w-3" />
@@ -69,18 +71,18 @@ export function CourtCard({
   return (
     <article
       className={cn(
-        "rounded-2xl border bg-white p-4 sm:p-5 flex flex-col justify-between gap-4 transition-shadow",
+        "rounded-2xl border bg-white dark:bg-surface p-4 sm:p-5 flex flex-col justify-between gap-4 transition-shadow",
         match
-          ? "border-slate-200 shadow-xs"
+          ? "border-slate-200 dark:border-slate-800 shadow-xs"
           : court.active
-            ? "border-slate-200/80 shadow-2xs"
-            : "border-dashed border-slate-200 bg-slate-50/70"
+            ? "border-slate-200/80 dark:border-slate-800 shadow-2xs"
+            : "border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40"
       )}
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="font-display text-base font-bold text-slate-900">
+          <span className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
             Court {court.number}
           </span>
           {match ? (
@@ -99,7 +101,7 @@ export function CourtCard({
 
       {/* Body */}
       {match ? (
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl bg-slate-50/90 border border-slate-100 p-3.5">
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl bg-slate-50/90 dark:bg-slate-900/75 border border-slate-100 dark:border-slate-800 p-3.5">
           <div className="space-y-1.5 min-w-0">
             {match.team1.map((p) => (
               <PlayerChip
@@ -112,7 +114,7 @@ export function CourtCard({
             ))}
           </div>
 
-          <div className="px-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="px-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
             vs
           </div>
 
@@ -129,12 +131,14 @@ export function CourtCard({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col items-center justify-center rounded-xl bg-slate-50/60 border border-slate-100 py-6 text-center">
-          <p className="text-sm text-slate-500">
+        <div className="flex flex-col items-center justify-center rounded-xl bg-slate-50/60 dark:bg-slate-900/50 border border-slate-100 dark:border-slate-800/80 py-6 text-center">
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             {court.active ? "Ready for next match" : "Court disabled"}
           </p>
           {court.active && isAdmin && !canStartNext && (
-            <p className="text-xs text-slate-400 mt-0.5">Generate an upcoming match below</p>
+            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
+              Generate an upcoming match below
+            </p>
           )}
         </div>
       )}

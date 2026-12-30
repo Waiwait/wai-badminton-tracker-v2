@@ -102,8 +102,8 @@ export function PaymentsPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Payments</h1>
-          <p className="text-sm text-slate-500">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Payments</h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             Track monthly session attendance and mark player payments in one tap.
           </p>
         </div>
@@ -112,7 +112,7 @@ export function PaymentsPage() {
           <Button variant="secondary" size="sm" onClick={goPrevMonth} aria-label="Previous month">
             <ChevronLeft className="h-4 w-4" />
           </Button>
-          <span className="min-w-36 text-center text-sm font-semibold text-slate-800">
+          <span className="min-w-36 text-center text-sm font-semibold text-slate-800 dark:text-slate-200">
             {formatMonthLabel(year, month)}
           </span>
           <Button variant="secondary" size="sm" onClick={goNextMonth} aria-label="Next month">
@@ -132,27 +132,29 @@ export function PaymentsPage() {
           )}
         </div>
 
-        <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
+        <label className="inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer select-none">
           <input
             type="checkbox"
             checked={unpaidOnly}
             onChange={(e) => setUnpaidOnly(e.target.checked)}
-            className="h-4 w-4 rounded border-slate-300 text-brand-700 focus:ring-brand-600 cursor-pointer"
+            className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-500 text-brand-700 focus:ring-brand-600 cursor-pointer"
           />
           Show unpaid only
         </label>
       </div>
 
       {/* Table */}
-      <div className="rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden">
+      <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
         {isLoading ? (
-          <div className="p-8 text-sm text-slate-400 text-center">Loading payment report...</div>
+          <div className="p-8 text-sm text-slate-400 dark:text-slate-500 text-center">
+            Loading payment report...
+          </div>
         ) : !report || report.players.length === 0 ? (
           <div className="p-10 text-center space-y-1">
-            <p className="text-sm font-medium text-slate-800">
+            <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
               {unpaidOnly ? "No unpaid sessions this month" : "No attended sessions this month"}
             </p>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               Players appear automatically once they complete at least one game in a session.
             </p>
           </div>
@@ -160,8 +162,8 @@ export function PaymentsPage() {
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-sm">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500">
-                  <th className="sticky left-0 z-10 bg-slate-50 px-4 py-3 text-left min-w-44">
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-left min-w-44">
                     Player
                   </th>
                   {report.sessions.map((s) => (
@@ -176,10 +178,13 @@ export function PaymentsPage() {
                   <th className="px-4 py-3 text-right whitespace-nowrap">Unpaid</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {report.players.map((row) => (
-                  <tr key={row.player_id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="sticky left-0 z-10 bg-white px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                  <tr
+                    key={row.player_id}
+                    className="group hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors"
+                  >
+                    <td className="sticky left-0 z-10 bg-white dark:bg-surface group-hover:bg-slate-50/60 dark:group-hover:bg-slate-800/40 px-4 py-3 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap transition-colors">
                       {row.name}
                     </td>
 
@@ -196,18 +201,18 @@ export function PaymentsPage() {
                               className={cn(
                                 "inline-flex h-6 w-6 items-center justify-center rounded-lg border transition-all cursor-pointer",
                                 cell.paid
-                                  ? "border-brand-700 bg-brand-700 text-white shadow-2xs"
-                                  : "border-slate-300 bg-white text-transparent hover:border-brand-500"
+                                  ? "border-brand-700 bg-brand-700 dark:border-brand-500 dark:bg-brand-600 text-white shadow-2xs"
+                                  : "border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-transparent hover:border-brand-500 dark:hover:border-brand-400"
                               )}
                             >
                               <Check className="h-3.5 w-3.5 stroke-[3]" />
                             </button>
-                            <span className="text-xs text-slate-400 tabular-nums w-4 text-left">
+                            <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums w-4 text-left">
                               {cell.games_played}
                             </span>
                           </div>
                         ) : (
-                          <span className="text-slate-300">—</span>
+                          <span className="text-slate-300 dark:text-slate-700">—</span>
                         )}
                       </td>
                     ))}
@@ -216,7 +221,7 @@ export function PaymentsPage() {
                       {row.unpaid_sessions > 0 ? (
                         <Badge tone="amber">{row.unpaid_sessions}</Badge>
                       ) : (
-                        <span className="text-xs text-slate-400">0</span>
+                        <span className="text-xs text-slate-400 dark:text-slate-500">0</span>
                       )}
                     </td>
                   </tr>

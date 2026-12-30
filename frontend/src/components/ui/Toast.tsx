@@ -46,22 +46,22 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={toast.id}
             className={cn(
-              "animate-sheet-in pointer-events-auto flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg bg-white",
+              "animate-sheet-in pointer-events-auto flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg dark:shadow-2xl bg-white dark:bg-surface",
               toast.kind === "error"
-                ? "border-rose-200 text-rose-800"
-                : "border-slate-200 text-slate-800"
+                ? "border-rose-200 text-rose-800 dark:border-rose-500/40 dark:text-rose-200"
+                : "border-slate-200 text-slate-800 dark:border-slate-700 dark:text-slate-100"
             )}
           >
             {toast.kind === "error" ? (
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
             ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-600" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400" />
             )}
             <span className="flex-1">{toast.message}</span>
             <button
               type="button"
               onClick={() => dismiss(toast.id)}
-              className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
               aria-label="Dismiss notification"
             >
               <X className="h-3.5 w-3.5" />

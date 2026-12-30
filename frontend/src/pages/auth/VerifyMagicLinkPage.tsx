@@ -5,6 +5,7 @@ import { AlertCircle } from "lucide-react";
 import { verifyEmailLogin } from "@/api/accounts";
 import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/Button";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useAuth } from "@/context/AuthContext";
 import { BrandMark } from "./AuthPage";
 
@@ -43,21 +44,27 @@ export function VerifyMagicLinkPage() {
   }, [navigate, setUser, token]);
 
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-canvas">
+    <main className="relative min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-canvas">
+      <div className="absolute top-4 right-4">
+        <ThemeToggle />
+      </div>
+
       <div className="w-full max-w-sm space-y-6">
         <div className="flex justify-center">
           <BrandMark />
         </div>
 
-        <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs p-6 text-center space-y-4">
+        <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-xs p-6 text-center space-y-4">
           {error ? (
             <>
-              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400">
                 <AlertCircle className="h-5 w-5" />
               </div>
               <div className="space-y-1">
-                <h1 className="text-lg font-bold text-slate-900">Sign-in link expired</h1>
-                <p className="text-sm text-slate-500">{error}</p>
+                <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                  Sign-in link expired
+                </h1>
+                <p className="text-sm text-slate-500 dark:text-slate-400">{error}</p>
               </div>
               <Link to="/login" className="block">
                 <Button className="w-full" size="lg">
@@ -67,10 +74,12 @@ export function VerifyMagicLinkPage() {
             </>
           ) : (
             <>
-              <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-brand-700 border-t-transparent" />
+              <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-brand-700 dark:border-brand-400 border-t-transparent" />
               <div className="space-y-1">
-                <h1 className="text-lg font-bold text-slate-900">Signing you in…</h1>
-                <p className="text-sm text-slate-500">
+                <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+                  Signing you in…
+                </h1>
+                <p className="text-sm text-slate-500 dark:text-slate-400">
                   Verifying your magic link. You&apos;ll be redirected in a moment.
                 </p>
               </div>
