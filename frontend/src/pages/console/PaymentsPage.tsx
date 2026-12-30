@@ -1,0 +1,231 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { useParams } from "react-router-dom";
+
+import { ApiError } from "@/api/client";
+import { getClubPayments, togglePayment } from "@/api/tracker";
+import type { PaymentReport } from "@/api/types";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { useToast } from "@/components/ui/Toast";
+import { cn } from "@/lib/utils";
+
+function formatMonthLabel(year: number, month: number): string {
+  return new Date(year, month - 1, 1).toLocaleDateString(undefined, {
+    month: "long",
+    year: "numeric",
+  });
+}
+
+function formatDayShort(isoDate: string): string {
+  const parsed = new Date(`${isoDate}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return parsed.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+export function PaymentsPage() {
+  const { slug = "" } = useParams<{ slug: string }>();
+  const queryClient = useQueryClient();
+  const { notify } = useToast();
+
+  const now = new Date();
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth() + 1);
+  const [unpaidOnly, setUnpaidOnly] = useState(false);
+
+  const queryKey = ["club", slug, "payments", year, month, unpaidOnly];
+
+  const { data: report, isLoading } = useQuery({
+    queryKey,
+    queryFn: () => getClubPayments(slug, { year, month, unpaidOnly }),
+  });
+
+  const toggleMutation = useMutation({
+    mutationFn: (playerSessionId: number) => togglePayment(slug, playerSessionId),
+    onMutate: async (playerSessionId) => {
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<PaymentReport>(queryKey);
+      if (previous) {
+        queryClient.setQueryData<PaymentReport>(queryKey, {
+          ...previous,
+          players: previous.players.map((row) => {
+            let deltaUnpaid = 0;
+            const cells = row.cells.map((cell) => {
+              if (cell.player_session_id !== playerSessionId) return cell;
+              const nextPaid = !cell.paid;
+              deltaUnpaid = nextPaid ? -1 : 1;
+              return { ...cell, paid: nextPaid };
+            });
+            return {
+              ...row,
+              unpaid_sessions: Math.max(0, row.unpaid_sessions + deltaUnpaid),
+              cells,
+            };
+          }),
+        });
+      }
+      return { previous };
+    },
+    onError: (err, _, ctx) => {
+      if (ctx?.previous) {
+        queryClient.setQueryData(queryKey, ctx.previous);
+      }
+      notify(err instanceof ApiError ? err.message : "Could not update payment", "error");
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
+    },
+  });
+
+  function goPrevMonth() {
+    if (month === 1) {
+      setYear((y) => y - 1);
+      setMonth(12);
+    } else {
+      setMonth((m) => m - 1);
+    }
+  }
+
+  function goNextMonth() {
+    if (month === 12) {
+      setYear((y) => y + 1);
+      setMonth(1);
+    } else {
+      setMonth((m) => m + 1);
+    }
+  }
+
+  const totalUnpaid = (report?.players ?? []).reduce((sum, p) => sum + p.unpaid_sessions, 0);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Payments</h1>
+          <p className="text-sm text-slate-500">
+            Track monthly session attendance and mark player payments in one tap.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={goPrevMonth} aria-label="Previous month">
+            <ChevronLeft className="h-4 w-4" />
+          </Button>
+          <span className="min-w-36 text-center text-sm font-semibold text-slate-800">
+            {formatMonthLabel(year, month)}
+          </span>
+          <Button variant="secondary" size="sm" onClick={goNextMonth} aria-label="Next month">
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+
+      {/* Filter bar & summary */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Badge tone="neutral">{report?.sessions.length ?? 0} sessions</Badge>
+          {totalUnpaid > 0 ? (
+            <Badge tone="amber">{totalUnpaid} unpaid</Badge>
+          ) : (
+            <Badge tone="brand">All settled</Badge>
+          )}
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={unpaidOnly}
+            onChange={(e) => setUnpaidOnly(e.target.checked)}
+            className="h-4 w-4 rounded border-slate-300 text-brand-700 focus:ring-brand-600 cursor-pointer"
+          />
+          Show unpaid only
+        </label>
+      </div>
+
+      {/* Table */}
+      <div className="rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden">
+        {isLoading ? (
+          <div className="p-8 text-sm text-slate-400 text-center">Loading payment report...</div>
+        ) : !report || report.players.length === 0 ? (
+          <div className="p-10 text-center space-y-1">
+            <p className="text-sm font-medium text-slate-800">
+              {unpaidOnly ? "No unpaid sessions this month" : "No attended sessions this month"}
+            </p>
+            <p className="text-xs text-slate-500">
+              Players appear automatically once they complete at least one game in a session.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-500">
+                  <th className="sticky left-0 z-10 bg-slate-50 px-4 py-3 text-left min-w-44">
+                    Player
+                  </th>
+                  {report.sessions.map((s) => (
+                    <th
+                      key={s.id}
+                      className="px-3 py-3 text-center whitespace-nowrap min-w-24"
+                      title={s.venue}
+                    >
+                      {formatDayShort(s.date)}
+                    </th>
+                  ))}
+                  <th className="px-4 py-3 text-right whitespace-nowrap">Unpaid</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {report.players.map((row) => (
+                  <tr key={row.player_id} className="hover:bg-slate-50/60 transition-colors">
+                    <td className="sticky left-0 z-10 bg-white px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                      {row.name}
+                    </td>
+
+                    {row.cells.map((cell) => (
+                      <td key={cell.session_id} className="px-3 py-3 text-center">
+                        {cell.player_session_id ? (
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={cell.paid}
+                              aria-label={`Mark ${row.name} ${cell.paid ? "unpaid" : "paid"}`}
+                              onClick={() => toggleMutation.mutate(cell.player_session_id!)}
+                              className={cn(
+                                "inline-flex h-6 w-6 items-center justify-center rounded-lg border transition-all cursor-pointer",
+                                cell.paid
+                                  ? "border-brand-700 bg-brand-700 text-white shadow-2xs"
+                                  : "border-slate-300 bg-white text-transparent hover:border-brand-500"
+                              )}
+                            >
+                              <Check className="h-3.5 w-3.5 stroke-[3]" />
+                            </button>
+                            <span className="text-xs text-slate-400 tabular-nums w-4 text-left">
+                              {cell.games_played}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                    ))}
+
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      {row.unpaid_sessions > 0 ? (
+                        <Badge tone="amber">{row.unpaid_sessions}</Badge>
+                      ) : (
+                        <span className="text-xs text-slate-400">0</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,82 @@
+import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { CheckCircle2, AlertCircle, X } from "lucide-react";
+
+import { cn } from "@/lib/utils";
+
+type ToastKind = "success" | "error";
+
+interface ToastItem {
+  id: number;
+  message: string;
+  kind: ToastKind;
+}
+
+interface ToastContextValue {
+  notify: (message: string, kind?: ToastKind) => void;
+}
+
+const ToastContext = createContext<ToastContextValue | null>(null);
+
+let nextId = 1;
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const dismiss = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const notify = useCallback(
+    (message: string, kind: ToastKind = "success") => {
+      const id = nextId++;
+      setToasts((prev) => [...prev, { id, message, kind }]);
+      window.setTimeout(() => dismiss(id), 3500);
+    },
+    [dismiss]
+  );
+
+  return (
+    <ToastContext.Provider value={{ notify }}>
+      {children}
+      <div
+        aria-live="polite"
+        className="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
+      >
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            className={cn(
+              "animate-sheet-in pointer-events-auto flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg bg-white",
+              toast.kind === "error"
+                ? "border-rose-200 text-rose-800"
+                : "border-slate-200 text-slate-800"
+            )}
+          >
+            {toast.kind === "error" ? (
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-brand-600" />
+            )}
+            <span className="flex-1">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => dismiss(toast.id)}
+              className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              aria-label="Dismiss notification"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+export function useToast() {
+  const ctx = useContext(ToastContext);
+  if (!ctx) {
+    throw new Error("useToast must be used within ToastProvider");
+  }
+  return ctx;
+}
