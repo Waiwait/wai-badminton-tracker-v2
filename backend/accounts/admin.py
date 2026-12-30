@@ -1,1 +1,46 @@
-# Register accounts models for internal Django Admin here.
+from django.contrib import admin
+from django.contrib.auth.admin import UserAdmin
+
+from .models import Account, Club, ClubMembership
+
+
+@admin.register(Account)
+class AccountAdmin(UserAdmin):
+    model = Account
+    list_display = ("email", "display_name", "email_verified", "is_staff", "is_active")
+    list_filter = ("email_verified", "is_staff", "is_active")
+    search_fields = ("email", "display_name")
+    ordering = ("email",)
+
+    fieldsets = (
+        (None, {"fields": ("email", "password")}),
+        ("Profile", {"fields": ("display_name", "email_verified")}),
+        (
+            "Permissions",
+            {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")},
+        ),
+        ("Important dates", {"fields": ("last_login", "date_joined")}),
+    )
+    add_fieldsets = (
+        (
+            None,
+            {
+                "classes": ("wide",),
+                "fields": ("email", "display_name", "password1", "password2", "is_staff"),
+            },
+        ),
+    )
+
+
+@admin.register(Club)
+class ClubAdmin(admin.ModelAdmin):
+    list_display = ("name", "slug", "max_courts", "timezone", "created_at")
+    search_fields = ("name", "slug")
+    prepopulated_fields = {"slug": ("name",)}
+
+
+@admin.register(ClubMembership)
+class ClubMembershipAdmin(admin.ModelAdmin):
+    list_display = ("account", "club", "role", "status", "created_at")
+    list_filter = ("role", "status", "club")
+    search_fields = ("account__email", "club__name", "club__slug")

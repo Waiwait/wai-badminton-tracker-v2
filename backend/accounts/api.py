@@ -1,3 +1,416 @@
-from ninja import Router
+from typing import Literal
+
+from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
+from django.middleware.csrf import get_token
+from django.shortcuts import get_object_or_404
+from django.utils.text import slugify
+from ninja import Router, Schema, Status
+from ninja.errors import HttpError
+from ninja.security import django_auth
+
+from tracker.models import Player
+
+from .models import Account, Club, ClubMembership
+from .permissions import require_club_admin
 
 router = Router()
+
+
+# ---- Schemas ----
+
+
+class SignupIn(Schema):
+    email: str
+    password: str
+    display_name: str = ""
+
+
+class LoginIn(Schema):
+    email: str
+    password: str
+
+
+class ClubSummaryOut(Schema):
+    id: int
+    name: str
+    slug: str
+    max_courts: int
+    timezone: str
+
+
+class LinkedPlayerOut(Schema):
+    id: int
+    name: str
+    verified: bool
+
+
+class MembershipOut(Schema):
+    id: int
+    role: str
+    status: str
+    club: ClubSummaryOut
+    linked_player: LinkedPlayerOut | None = None
+
+
+class AccountOut(Schema):
+    id: int
+    email: str
+    display_name: str
+    email_verified: bool
+    memberships: list[MembershipOut] = []
+
+
+class ClubCreateIn(Schema):
+    name: str
+    slug: str | None = None
+    max_courts: int = 4
+    timezone: str = "Europe/London"
+
+
+class ClubMemberAdminOut(Schema):
+    id: int
+    account_id: int
+    email: str
+    display_name: str
+    role: str
+    status: str
+    linked_player: LinkedPlayerOut | None = None
+
+
+class ReviewMembershipIn(Schema):
+    action: Literal["approve", "reject"]
+    role: Literal["member", "admin"] | None = None
+    player_id: int | None = None
+
+
+class LinkPlayerIn(Schema):
+    player_id: int | None = None
+
+
+# ---- Serialization helpers ----
+
+
+def _serialize_account(account: Account) -> AccountOut:
+    memberships = (
+        ClubMembership.objects.filter(account=account)
+        .select_related("club")
+        .order_by("club__name")
+    )
+    linked_by_club = {
+        p.club_id: p
+        for p in Player.objects.filter(account=account).only("id", "club_id", "name", "verified")
+    }
+
+    membership_items = []
+    for m in memberships:
+        linked = linked_by_club.get(m.club_id)
+        membership_items.append(
+            MembershipOut(
+                id=m.id,
+                role=m.role,
+                status=m.status,
+                club=ClubSummaryOut(
+                    id=m.club.id,
+                    name=m.club.name,
+                    slug=m.club.slug,
+                    max_courts=m.club.max_courts,
+                    timezone=m.club.timezone,
+                ),
+                linked_player=(
+                    LinkedPlayerOut(id=linked.id, name=linked.name, verified=linked.verified)
+                    if linked
+                    else None
+                ),
+            )
+        )
+
+    return AccountOut(
+        id=account.id,
+        email=account.email,
+        display_name=account.display_name,
+        email_verified=account.email_verified,
+        memberships=membership_items,
+    )
+
+
+def _serialize_club_member(
+    membership: ClubMembership,
+    linked_player: Player | None,
+) -> ClubMemberAdminOut:
+    return ClubMemberAdminOut(
+        id=membership.id,
+        account_id=membership.account_id,
+        email=membership.account.email,
+        display_name=membership.account.display_name,
+        role=membership.role,
+        status=membership.status,
+        linked_player=(
+            LinkedPlayerOut(
+                id=linked_player.id,
+                name=linked_player.name,
+                verified=linked_player.verified,
+            )
+            if linked_player
+            else None
+        ),
+    )
+
+
+def _link_player_to_account(club: Club, account: Account, player_id: int | None) -> Player | None:
+    """Link (or unlink when player_id is None) a club Player profile to an Account."""
+    existing = Player.objects.filter(club=club, account=account).first()
+
+    if player_id is None:
+        if existing is not None:
+            existing.account = None
+            existing.verified = False
+            existing.save(update_fields=["account", "verified"])
+        return None
+
+    target = Player.objects.filter(club=club, id=player_id).first()
+    if target is None:
+        raise HttpError(404, "Player not found in this club.")
+
+    if target.account_id is not None and target.account_id != account.id:
+        raise HttpError(409, "That player profile is already linked to another account.")
+
+    if existing is not None and existing.id != target.id:
+        existing.account = None
+        existing.verified = False
+        existing.save(update_fields=["account", "verified"])
+
+    target.account = account
+    target.verified = True
+    target.save(update_fields=["account", "verified"])
+    return target
+
+
+# ---- Auth endpoints ----
+
+
+@router.get("/csrf")
+def csrf_token(request):
+    return {"csrfToken": get_token(request)}
+
+
+@router.post("/signup", response={201: AccountOut})
+def signup(request, payload: SignupIn):
+    email = payload.email.strip().lower()
+    if not email:
+        raise HttpError(400, "Email is required.")
+
+    if Account.objects.filter(email=email).exists():
+        raise HttpError(409, "An account with this email already exists.")
+
+    candidate = Account(email=email, display_name=payload.display_name.strip())
+    try:
+        validate_password(payload.password, user=candidate)
+    except DjangoValidationError as exc:
+        raise HttpError(400, " ".join(exc.messages)) from exc
+
+    account = Account.objects.create_user(
+        email=email,
+        password=payload.password,
+        display_name=payload.display_name.strip(),
+    )
+    login(request, account)
+    return Status(201, _serialize_account(account))
+
+
+@router.post("/login", response=AccountOut)
+def login_view(request, payload: LoginIn):
+    email = payload.email.strip().lower()
+    account = authenticate(request, username=email, password=payload.password)
+    if account is None:
+        raise HttpError(401, "Invalid email or password.")
+    login(request, account)
+    return _serialize_account(account)
+
+
+@router.post("/logout", auth=django_auth)
+def logout_view(request):
+    logout(request)
+    return {"status": "ok"}
+
+
+@router.get("/me", auth=django_auth, response=AccountOut)
+def me(request):
+    return _serialize_account(request.user)
+
+
+# ---- Club creation & join-request endpoints ----
+
+
+@router.post("/clubs", auth=django_auth, response={201: ClubSummaryOut})
+def create_club(request, payload: ClubCreateIn):
+    name = payload.name.strip()
+    if not name:
+        raise HttpError(400, "Club name is required.")
+
+    raw_slug = payload.slug.strip() if payload.slug else name
+    slug = slugify(raw_slug)
+    if not slug:
+        raise HttpError(400, "A valid club slug is required.")
+
+    if payload.max_courts < 1 or payload.max_courts > 50:
+        raise HttpError(400, "max_courts must be between 1 and 50.")
+
+    try:
+        with transaction.atomic():
+            club = Club.objects.create(
+                name=name,
+                slug=slug,
+                max_courts=payload.max_courts,
+                timezone=payload.timezone.strip() or "Europe/London",
+            )
+            ClubMembership.objects.create(
+                club=club,
+                account=request.user,
+                role=ClubMembership.Role.OWNER,
+                status=ClubMembership.Status.APPROVED,
+            )
+    except IntegrityError as exc:
+        raise HttpError(409, f"Club slug '{slug}' is already taken.") from exc
+
+    return Status(
+        201,
+        ClubSummaryOut(
+            id=club.id,
+            name=club.name,
+            slug=club.slug,
+            max_courts=club.max_courts,
+            timezone=club.timezone,
+        ),
+    )
+
+
+@router.post("/clubs/{slug}/join", auth=django_auth, response={201: MembershipOut})
+def request_join_club(request, slug: str):
+    club = get_object_or_404(Club, slug=slug)
+    existing = ClubMembership.objects.filter(club=club, account=request.user).first()
+
+    if existing is not None:
+        if existing.status == ClubMembership.Status.APPROVED:
+            raise HttpError(409, "You are already a member of this club.")
+        if existing.status == ClubMembership.Status.PENDING:
+            raise HttpError(409, "You already have a pending join request for this club.")
+        # Allow re-requesting if previously rejected
+        existing.status = ClubMembership.Status.PENDING
+        existing.role = ClubMembership.Role.MEMBER
+        existing.save(update_fields=["status", "role", "updated_at"])
+        membership = existing
+    else:
+        membership = ClubMembership.objects.create(
+            club=club,
+            account=request.user,
+            role=ClubMembership.Role.MEMBER,
+            status=ClubMembership.Status.PENDING,
+        )
+
+    return Status(
+        201,
+        MembershipOut(
+            id=membership.id,
+            role=membership.role,
+            status=membership.status,
+            club=ClubSummaryOut(
+                id=club.id,
+                name=club.name,
+                slug=club.slug,
+                max_courts=club.max_courts,
+                timezone=club.timezone,
+            ),
+            linked_player=None,
+        ),
+    )
+
+
+@router.get("/clubs/{slug}/memberships", auth=django_auth, response=list[ClubMemberAdminOut])
+def list_club_memberships(request, slug: str, status: str | None = None):
+    club, _ = require_club_admin(request.user, slug)
+
+    qs = ClubMembership.objects.filter(club=club).select_related("account")
+    if status:
+        if status not in ClubMembership.Status.values:
+            raise HttpError(400, f"Invalid status '{status}'.")
+        qs = qs.filter(status=status)
+
+    linked_by_account = {
+        p.account_id: p
+        for p in Player.objects.filter(club=club, account__isnull=False).only(
+            "id", "account_id", "name", "verified"
+        )
+    }
+
+    return [_serialize_club_member(m, linked_by_account.get(m.account_id)) for m in qs]
+
+
+@router.post(
+    "/clubs/{slug}/memberships/{membership_id}/review",
+    auth=django_auth,
+    response=ClubMemberAdminOut,
+)
+def review_membership(
+    request,
+    slug: str,
+    membership_id: int,
+    payload: ReviewMembershipIn,
+):
+    club, _ = require_club_admin(request.user, slug)
+    membership = get_object_or_404(
+        ClubMembership.objects.select_related("account"),
+        id=membership_id,
+        club=club,
+    )
+
+    if membership.role == ClubMembership.Role.OWNER:
+        raise HttpError(400, "Club owner membership cannot be modified here.")
+
+    with transaction.atomic():
+        linked_player = Player.objects.filter(club=club, account=membership.account).first()
+
+        if payload.action == "approve":
+            membership.status = ClubMembership.Status.APPROVED
+            if payload.role is not None:
+                membership.role = payload.role
+            membership.save(update_fields=["status", "role", "updated_at"])
+
+            if payload.player_id is not None:
+                linked_player = _link_player_to_account(
+                    club, membership.account, payload.player_id
+                )
+        else:
+            membership.status = ClubMembership.Status.REJECTED
+            membership.save(update_fields=["status", "updated_at"])
+
+    return _serialize_club_member(membership, linked_player)
+
+
+@router.post(
+    "/clubs/{slug}/memberships/{membership_id}/link-player",
+    auth=django_auth,
+    response=ClubMemberAdminOut,
+)
+def link_member_player(
+    request,
+    slug: str,
+    membership_id: int,
+    payload: LinkPlayerIn,
+):
+    club, _ = require_club_admin(request.user, slug)
+    membership = get_object_or_404(
+        ClubMembership.objects.select_related("account"),
+        id=membership_id,
+        club=club,
+    )
+
+    if membership.status != ClubMembership.Status.APPROVED:
+        raise HttpError(400, "Only approved club members can be linked to a player profile.")
+
+    with transaction.atomic():
+        linked_player = _link_player_to_account(club, membership.account, payload.player_id)
+
+    return _serialize_club_member(membership, linked_player)

@@ -28,3 +28,7 @@ testpaths = ["tests", "accounts/tests", "tracker/tests", "engine/tests"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+exclude = ["*/migrations/*.py"]
+
+[tool.ruff.lint]
+ignore = ["RUF012"]
