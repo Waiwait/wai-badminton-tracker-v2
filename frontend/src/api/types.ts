@@ -104,3 +104,124 @@ export interface PaymentReport {
   sessions: PaymentSessionHeader[];
   players: PaymentPlayerRow[];
 }
+
+export interface PlayerBrief {
+  id: number;
+  name: string;
+  gender: Gender;
+  mu: string | null;
+}
+
+export interface SessionPlayer {
+  player_session_id: number;
+  player_id: number;
+  name: string;
+  gender: Gender;
+  mu: string | null;
+  games_played: number;
+  games_skipped: number;
+  pause: boolean;
+  paid: boolean;
+}
+
+export interface ActiveMatch {
+  id: number;
+  started_at: string;
+  elapsed_seconds: number;
+  team1: PlayerBrief[];
+  team2: PlayerBrief[];
+}
+
+export interface Court {
+  id: number;
+  number: number;
+  active: boolean;
+  match: ActiveMatch | null;
+}
+
+export interface UpcomingMatch {
+  id: number;
+  queue_number: number;
+  value: string;
+  alternatives_remaining: number;
+  team1: PlayerBrief[];
+  team2: PlayerBrief[];
+}
+
+export interface SessionPair {
+  id: number;
+  kind: "pair" | "gender";
+  player1_session_id: number;
+  player1_name: string;
+  player1_gender: Gender;
+  player2_session_id: number | null;
+  player2_name: string | null;
+  player2_gender: Gender | null;
+  required_gender: Gender | null;
+}
+
+export interface MatchHistoryItem {
+  id: number;
+  court_number: number;
+  started_at: string;
+  finished_at: string | null;
+  cancelled: boolean;
+  team1: PlayerBrief[];
+  team2: PlayerBrief[];
+  team1_score: number;
+  team2_score: number;
+  winner_team: number | null;
+}
+
+export interface SessionState {
+  session: SessionInfo;
+  is_admin: boolean;
+  courts: Court[];
+  upcoming_matches: UpcomingMatch[];
+  waiting_players: SessionPlayer[];
+  paused_players: SessionPlayer[];
+  pairs: SessionPair[];
+  history: MatchHistoryItem[];
+}
+
+export interface FinishMatchResult {
+  match_id: number;
+  court_number: number;
+  team1_score: number;
+  team2_score: number;
+  cancelled: boolean;
+  winner_team: number | null;
+}
+
+export interface SwitchPlayersResult {
+  swapped_in: "active_match" | "upcoming_match";
+  queue_number: number | null;
+}
+
+export interface GenerateQueueResult {
+  queue_number: number;
+  generated_count: number;
+  top_match: UpcomingMatch;
+}
+
+export interface RegenerateQueueResult {
+  queue_number: number;
+  remaining_count: number;
+  top_match: UpcomingMatch | null;
+}
+
+export interface PlayerSummaryRow {
+  rank: number;
+  player_id: number;
+  name: string;
+  gender: Gender;
+  games: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+}
+
+export interface SessionSummary {
+  session: SessionInfo;
+  leaderboard: PlayerSummaryRow[];
+}

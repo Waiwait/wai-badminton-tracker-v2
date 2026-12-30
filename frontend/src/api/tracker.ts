@@ -1,5 +1,20 @@
 import { apiDelete, apiFetch, apiPatch, apiPost } from "./client";
-import type { ClubSettings, Gender, PaymentReport, Player, SessionInfo } from "./types";
+import type {
+  ClubSettings,
+  Court,
+  FinishMatchResult,
+  Gender,
+  GenerateQueueResult,
+  PaymentReport,
+  Player,
+  RegenerateQueueResult,
+  SessionInfo,
+  SessionPair,
+  SessionPlayer,
+  SessionState,
+  SessionSummary,
+  SwitchPlayersResult,
+} from "./types";
 
 export function getClubSettings(slug: string): Promise<ClubSettings> {
   return apiFetch<ClubSettings>(`/api/tracker/clubs/${encodeURIComponent(slug)}/settings`);
@@ -92,5 +107,113 @@ export function togglePayment(
 ): Promise<{ player_session_id: number; paid: boolean }> {
   return apiPost<{ player_session_id: number; paid: boolean }>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/payments/${playerSessionId}/toggle`
+  );
+}
+
+// ---- Live Session & Summary ----
+
+export function getSessionState(uuid: string): Promise<SessionState> {
+  return apiFetch<SessionState>(`/api/tracker/sessions/${uuid}/state`);
+}
+
+export function getSessionSummary(uuid: string): Promise<SessionSummary> {
+  return apiFetch<SessionSummary>(`/api/tracker/sessions/${uuid}/summary`);
+}
+
+export function addPlayersToSession(uuid: string, playerIds: number[]): Promise<SessionPlayer[]> {
+  return apiPost<SessionPlayer[]>(`/api/tracker/sessions/${uuid}/players`, {
+    player_ids: playerIds,
+  });
+}
+
+export function setPlayerPause(
+  uuid: string,
+  playerId: number,
+  pause: boolean
+): Promise<SessionPlayer> {
+  return apiPost<SessionPlayer>(`/api/tracker/sessions/${uuid}/players/${playerId}/pause`, {
+    pause,
+  });
+}
+
+export function addCourt(uuid: string): Promise<Court> {
+  return apiPost<Court>(`/api/tracker/sessions/${uuid}/courts`);
+}
+
+export function disableCourt(uuid: string, courtId: number): Promise<Court> {
+  return apiPost<Court>(`/api/tracker/sessions/${uuid}/courts/${courtId}/disable`);
+}
+
+export function generateQueue(uuid: string, queueNumber: number): Promise<GenerateQueueResult> {
+  return apiPost<GenerateQueueResult>(
+    `/api/tracker/sessions/${uuid}/queue/${queueNumber}/generate`
+  );
+}
+
+export function regenerateQueue(
+  uuid: string,
+  upcomingMatchId: number
+): Promise<RegenerateQueueResult> {
+  return apiPost<RegenerateQueueResult>(
+    `/api/tracker/sessions/${uuid}/queue/${upcomingMatchId}/regenerate`
+  );
+}
+
+export function clearQueue(uuid: string, queueNumber: number): Promise<{ status: string }> {
+  return apiDelete<{ status: string }>(`/api/tracker/sessions/${uuid}/queue/${queueNumber}`);
+}
+
+export function startMatchOnCourt(
+  uuid: string,
+  courtId: number,
+  upcomingMatchId?: number
+): Promise<{ match_id: number; court_id: number }> {
+  return apiPost<{ match_id: number; court_id: number }>(
+    `/api/tracker/sessions/${uuid}/courts/${courtId}/start-match`,
+    upcomingMatchId !== undefined ? { upcoming_match_id: upcomingMatchId } : {}
+  );
+}
+
+export function finishMatch(
+  uuid: string,
+  matchId: number,
+  team1Score: number,
+  team2Score: number
+): Promise<FinishMatchResult> {
+  return apiPost<FinishMatchResult>(`/api/tracker/sessions/${uuid}/matches/${matchId}/finish`, {
+    team1_score: team1Score,
+    team2_score: team2Score,
+  });
+}
+
+export function switchPlayers(
+  uuid: string,
+  playerOutId: number,
+  playerInId: number
+): Promise<SwitchPlayersResult> {
+  return apiPost<SwitchPlayersResult>(`/api/tracker/sessions/${uuid}/switch-players`, {
+    player_out_id: playerOutId,
+    player_in_id: playerInId,
+  });
+}
+
+export function createPair(
+  uuid: string,
+  payload: {
+    player1_session_id: number;
+    player2_session_id?: number | null;
+    required_gender?: Gender | null;
+  }
+): Promise<SessionPair> {
+  return apiPost<SessionPair>(`/api/tracker/sessions/${uuid}/pairs`, payload);
+}
+
+export function deletePair(
+  uuid: string,
+  pairId: number,
+  kind: "pair" | "gender"
+): Promise<{ status: string }> {
+  return apiDelete<{ status: string }>(
+    `/api/tracker/sessions/${uuid}/pairs/${pairId}?kind=${kind}`
   );
 }

@@ -1,0 +1,674 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowLeft,
+  Copy,
+  History,
+  LayoutGrid,
+  Plus,
+  RefreshCw,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Trophy,
+  Users,
+} from "lucide-react";
+import { Link, useParams } from "react-router-dom";
+
+import { ApiError } from "@/api/client";
+import {
+  addCourt,
+  clearQueue,
+  disableCourt,
+  finishMatch,
+  generateQueue,
+  getSessionState,
+  regenerateQueue,
+  startMatchOnCourt,
+} from "@/api/tracker";
+import type { Court, UpcomingMatch } from "@/api/types";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { useToast } from "@/components/ui/Toast";
+import { cn } from "@/lib/utils";
+import { AddSessionPlayersModal } from "./AddSessionPlayersModal";
+import { AdminControlsPanel } from "./AdminControlsPanel";
+import { CourtCard } from "./CourtCard";
+import { PlayerChip } from "./PlayerChip";
+import { ScoreMatchModal } from "./ScoreMatchModal";
+
+type MobileTab = "courts" | "players" | "tools" | "history";
+
+export function LiveSessionPage() {
+  const { uuid = "" } = useParams<{ uuid: string }>();
+  const queryClient = useQueryClient();
+  const { notify } = useToast();
+
+  const [mobileTab, setMobileTab] = useState<MobileTab>("courts");
+  const [adminPanelTab, setAdminPanelTab] = useState<"players" | "pairs" | "swap">("players");
+  const [scoringCourt, setScoringCourt] = useState<Court | null>(null);
+  const [checkInOpen, setCheckInOpen] = useState(false);
+
+  const queryKey = ["session", uuid, "state"];
+
+  const {
+    data: state,
+    isLoading,
+    isError,
+    isFetching,
+    refetch,
+  } = useQuery({
+    queryKey,
+    queryFn: () => getSessionState(uuid),
+    enabled: Boolean(uuid),
+    refetchInterval: (query) => (query.state.data?.session.active ? 8_000 : false),
+    refetchIntervalInBackground: false,
+  });
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey });
+
+  const addCourtMutation = useMutation({
+    mutationFn: () => addCourt(uuid),
+    onSuccess: (court) => {
+      invalidate();
+      notify(`Court ${court.number} ready`);
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not add court", "error"),
+  });
+
+  const disableCourtMutation = useMutation({
+    mutationFn: (courtId: number) => disableCourt(uuid, courtId),
+    onSuccess: (court) => {
+      invalidate();
+      notify(`Court ${court.number} disabled`);
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not disable court", "error"),
+  });
+
+  const startMatchMutation = useMutation({
+    mutationFn: (courtId: number) => startMatchOnCourt(uuid, courtId),
+    onSuccess: () => {
+      invalidate();
+      notify("Match started on court");
+    },
+    onError: (err) => {
+      invalidate();
+      notify(err instanceof ApiError ? err.message : "Could not start match", "error");
+    },
+  });
+
+  const finishMatchMutation = useMutation({
+    mutationFn: ({
+      matchId,
+      team1Score,
+      team2Score,
+    }: {
+      matchId: number;
+      team1Score: number;
+      team2Score: number;
+    }) => finishMatch(uuid, matchId, team1Score, team2Score),
+    onSuccess: (res) => {
+      invalidate();
+      setScoringCourt(null);
+      notify(
+        res.cancelled
+          ? `Court ${res.court_number} cancelled (below 10 points)`
+          : `Court ${res.court_number} finished (${res.team1_score}–${res.team2_score})`
+      );
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not finish match", "error"),
+  });
+
+  const generateQueueMutation = useMutation({
+    mutationFn: (queueNumber: number) => generateQueue(uuid, queueNumber),
+    onSuccess: (res) => {
+      invalidate();
+      notify(`Generated Queue ${res.queue_number + 1} (${res.generated_count} options)`);
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not generate match", "error"),
+  });
+
+  const regenerateQueueMutation = useMutation({
+    mutationFn: (upcomingId: number) => regenerateQueue(uuid, upcomingId),
+    onSuccess: (res) => {
+      invalidate();
+      notify(
+        res.remaining_count > 0
+          ? `Switched to next match (${res.remaining_count} remaining)`
+          : "No more alternatives — generate again when more players finish"
+      );
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not regenerate match", "error"),
+  });
+
+  const clearQueueMutation = useMutation({
+    mutationFn: (queueNumber: number) => clearQueue(uuid, queueNumber),
+    onSuccess: () => {
+      invalidate();
+      notify("Upcoming match cleared");
+    },
+    onError: (err) =>
+      notify(err instanceof ApiError ? err.message : "Could not clear queue", "error"),
+  });
+
+  if (isLoading) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-canvas">
+        <div className="h-7 w-7 animate-spin rounded-full border-2 border-brand-700 border-t-transparent" />
+      </main>
+    );
+  }
+
+  if (isError || !state) {
+    return (
+      <main className="min-h-screen flex items-center justify-center p-6 bg-canvas">
+        <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 p-6 text-center space-y-4">
+          <h1 className="text-lg font-bold text-slate-900">Session not found</h1>
+          <p className="text-sm text-slate-500">
+            This session link may be invalid or no longer available.
+          </p>
+          <Link to="/">
+            <Button className="w-full">Go home</Button>
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  const { session, is_admin: isAdmin } = state;
+
+  const upcomingBySlot = new Map<number, UpcomingMatch>();
+  for (const up of state.upcoming_matches) {
+    upcomingBySlot.set(up.queue_number, up);
+  }
+  const hasQueue0 = upcomingBySlot.has(0);
+  const visibleSlots = [0];
+  if (hasQueue0) visibleSlots.push(1);
+  if (upcomingBySlot.has(1)) visibleSlots.push(2);
+
+  // All player IDs already in this session (active + queued + waiting + paused)
+  const existingSessionPlayerIds = new Set<number>([
+    ...state.waiting_players.map((p) => p.player_id),
+    ...state.paused_players.map((p) => p.player_id),
+    ...state.courts.flatMap((c) =>
+      c.match ? [...c.match.team1, ...c.match.team2].map((p) => p.id) : []
+    ),
+    ...state.upcoming_matches.flatMap((u) => [...u.team1, ...u.team2].map((p) => p.id)),
+  ]);
+
+  function copyLink() {
+    navigator.clipboard?.writeText(window.location.href);
+    notify("Live board link copied");
+  }
+
+  const showCourtsSection = mobileTab === "courts";
+  const showHistorySection = mobileTab === "history";
+
+  return (
+    <div className="min-h-screen bg-canvas pb-20 lg:pb-10">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {isAdmin && (
+              <Link
+                to={`/c/${session.club_slug}/sessions`}
+                aria-label="Back to club console"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </Link>
+            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
+                  {session.club_name}
+                </h1>
+                <Badge tone={session.active ? "brand" : "neutral"}>
+                  {session.active ? "Live" : "Ended"}
+                </Badge>
+              </div>
+              <p className="text-xs text-slate-500 truncate">
+                {session.venue} · {session.date}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => refetch()}
+              aria-label="Refresh board"
+              title="Refresh board"
+            >
+              <RefreshCw className={cn("h-4 w-4", isFetching && "animate-spin text-brand-600")} />
+            </Button>
+
+            <Button variant="secondary" size="sm" onClick={copyLink}>
+              <Copy className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Share</span>
+            </Button>
+
+            <Link to={`/s/${session.uuid}/summary`}>
+              <Button variant="secondary" size="sm">
+                <Trophy className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Summary</span>
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl px-4 sm:px-6 py-6 space-y-6">
+        {!session.active && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-100 border border-slate-200 px-4 py-3 text-sm text-slate-700">
+            <span>This session has ended.</span>
+            <Link to={`/s/${session.uuid}/summary`}>
+              <Button size="sm">
+                <Trophy className="h-3.5 w-3.5" />
+                View final leaderboard
+              </Button>
+            </Link>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Primary Column: Courts + Upcoming Queue + History */}
+          <div className={cn("space-y-6", isAdmin ? "lg:col-span-8" : "lg:col-span-12")}>
+            {/* Courts + Queue (always visible on desktop, active on 'courts' tab on mobile) */}
+            <div className={cn("space-y-6", !showCourtsSection && "hidden lg:block")}>
+              {/* Courts Section */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
+                      Courts
+                    </h2>
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      {state.courts.filter((c) => c.active).length} active
+                    </span>
+                  </div>
+
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      loading={addCourtMutation.isPending}
+                      onClick={() => addCourtMutation.mutate()}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add court
+                    </Button>
+                  )}
+                </div>
+
+                {state.courts.length === 0 ? (
+                  <div className="rounded-2xl bg-white border border-dashed border-slate-300 p-8 text-center space-y-3">
+                    <p className="text-sm text-slate-600">No courts opened yet.</p>
+                    {isAdmin && (
+                      <Button size="sm" onClick={() => addCourtMutation.mutate()}>
+                        <Plus className="h-4 w-4" />
+                        Open Court 1
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {state.courts.map((court) => (
+                      <CourtCard
+                        key={court.id}
+                        court={court}
+                        isAdmin={isAdmin}
+                        canStartNext={hasQueue0}
+                        starting={
+                          startMatchMutation.isPending &&
+                          startMatchMutation.variables === court.id
+                        }
+                        disabling={
+                          disableCourtMutation.isPending &&
+                          disableCourtMutation.variables === court.id
+                        }
+                        onStartNext={(id) => startMatchMutation.mutate(id)}
+                        onFinish={(c) => setScoringCourt(c)}
+                        onDisable={(id) => disableCourtMutation.mutate(id)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Upcoming Queue Section */}
+              <section className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
+                    Upcoming queue
+                  </h2>
+                  <span className="text-xs text-slate-400 tabular-nums">
+                    {state.waiting_players.length} waiting
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {visibleSlots.map((slot) => {
+                    const upcoming = upcomingBySlot.get(slot);
+                    const hasNextSlot = upcomingBySlot.has(slot + 1);
+
+                    return (
+                      <div
+                        key={slot}
+                        className="rounded-2xl bg-white border border-slate-200/90 shadow-2xs p-4 flex flex-col justify-between gap-4"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-sm font-bold text-slate-900">
+                            Up Next {slot + 1}
+                          </span>
+                          {upcoming && isAdmin && (
+                            <span className="text-xs font-mono text-slate-400 tabular-nums">
+                              Score {upcoming.value}
+                            </span>
+                          )}
+                        </div>
+
+                        {upcoming ? (
+                          <>
+                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-xl bg-slate-50 border border-slate-100 p-3">
+                              <div className="space-y-1.5 min-w-0">
+                                {upcoming.team1.map((p) => (
+                                  <PlayerChip
+                                    key={p.id}
+                                    name={p.name}
+                                    gender={p.gender}
+                                    mu={isAdmin ? p.mu : null}
+                                    compact
+                                    className="w-full"
+                                  />
+                                ))}
+                              </div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                vs
+                              </span>
+                              <div className="space-y-1.5 min-w-0">
+                                {upcoming.team2.map((p) => (
+                                  <PlayerChip
+                                    key={p.id}
+                                    name={p.name}
+                                    gender={p.gender}
+                                    mu={isAdmin ? p.mu : null}
+                                    compact
+                                    className="w-full justify-end"
+                                  />
+                                ))}
+                              </div>
+                            </div>
+
+                            {isAdmin && (
+                              <div className="flex items-center gap-2">
+                                {!hasNextSlot && (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    className="flex-1"
+                                    loading={
+                                      regenerateQueueMutation.isPending &&
+                                      regenerateQueueMutation.variables === upcoming.id
+                                    }
+                                    onClick={() => regenerateQueueMutation.mutate(upcoming.id)}
+                                  >
+                                    <RefreshCw className="h-3.5 w-3.5" />
+                                    Next ({upcoming.alternatives_remaining})
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="text-slate-500 hover:text-rose-600"
+                                  loading={
+                                    clearQueueMutation.isPending &&
+                                    clearQueueMutation.variables === slot
+                                  }
+                                  onClick={() => clearQueueMutation.mutate(slot)}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Clear
+                                </Button>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <div className="flex flex-col items-center justify-center rounded-xl bg-slate-50/70 border border-dashed border-slate-200 py-5 px-3 text-center space-y-2.5">
+                            <p className="text-xs text-slate-500">
+                              {isAdmin
+                                ? state.waiting_players.length >= 4
+                                  ? "Ready to match 4 waiting players"
+                                  : `Need ${4 - state.waiting_players.length} more waiting`
+                                : "Waiting for next matchup"}
+                            </p>
+                            {isAdmin && (
+                              <Button
+                                size="sm"
+                                disabled={state.waiting_players.length < 4}
+                                loading={
+                                  generateQueueMutation.isPending &&
+                                  generateQueueMutation.variables === slot
+                                }
+                                onClick={() => generateQueueMutation.mutate(slot)}
+                              >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                Generate
+                              </Button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+
+            {/* Match History (visible on desktop or mobile 'history' tab) */}
+            <section className={cn("space-y-3", !showHistorySection && "hidden lg:block")}>
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500">
+                  Match history
+                </h2>
+                <span className="text-xs text-slate-400 tabular-nums">
+                  {state.history.length} played
+                </span>
+              </div>
+
+              {state.history.length === 0 ? (
+                <div className="rounded-2xl bg-white border border-slate-200/80 p-6 text-center text-sm text-slate-500">
+                  Finished matches will appear here.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 rounded-2xl bg-white border border-slate-200/90 shadow-2xs overflow-hidden">
+                  {state.history.map((item) => (
+                    <div
+                      key={item.id}
+                      className={cn(
+                        "flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 text-sm",
+                        item.cancelled && "opacity-60"
+                      )}
+                    >
+                      <div className="flex items-center gap-2">
+                        <Badge tone="neutral">C{item.court_number}</Badge>
+                        {item.cancelled && <Badge tone="amber">Cancelled</Badge>}
+                      </div>
+
+                      <div className="flex-1 flex flex-wrap items-center justify-between sm:justify-center gap-x-3 gap-y-1">
+                        <span
+                          className={cn(
+                            "flex items-center gap-1.5",
+                            item.winner_team === 1 && "font-semibold"
+                          )}
+                        >
+                          {item.team1.map((p) => p.name).join(" & ")}
+                        </span>
+
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800 tabular-nums">
+                          {item.team1_score} – {item.team2_score}
+                        </span>
+
+                        <span
+                          className={cn(
+                            "flex items-center gap-1.5",
+                            item.winner_team === 2 && "font-semibold"
+                          )}
+                        >
+                          {item.team2.map((p) => p.name).join(" & ")}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Admin Sidebar (Desktop) / Mobile Players & Tools tabs */}
+          {isAdmin && (
+            <aside
+              className={cn(
+                "lg:col-span-4 lg:sticky lg:top-20",
+                mobileTab !== "players" && mobileTab !== "tools" && "hidden lg:block"
+              )}
+            >
+              <AdminControlsPanel
+                sessionUuid={uuid}
+                state={state}
+                activeTab={
+                  mobileTab === "players"
+                    ? "players"
+                    : mobileTab === "tools" && adminPanelTab === "players"
+                      ? "pairs"
+                      : adminPanelTab
+                }
+                onTabChange={(next) => {
+                  setAdminPanelTab(next);
+                  if (next === "players") setMobileTab("players");
+                  else setMobileTab("tools");
+                }}
+                onOpenCheckIn={() => setCheckInOpen(true)}
+              />
+            </aside>
+          )}
+
+          {/* Non-admin waiting list on mobile 'players' tab */}
+          {!isAdmin && mobileTab === "players" && (
+            <section className="lg:hidden rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Waiting players ({state.waiting_players.length})
+              </h2>
+              {state.waiting_players.length === 0 ? (
+                <p className="text-xs text-slate-500">No players waiting right now.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {state.waiting_players.map((p) => (
+                    <span
+                      key={p.player_session_id}
+                      className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-1.5"
+                    >
+                      <PlayerChip name={p.name} gender={p.gender} compact />
+                    </span>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav
+        aria-label="Live board navigation"
+        className={cn(
+          "lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur grid",
+          isAdmin ? "grid-cols-4" : "grid-cols-3"
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => setMobileTab("courts")}
+          className={cn(
+            "flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer",
+            mobileTab === "courts" ? "text-brand-700" : "text-slate-500"
+          )}
+        >
+          <LayoutGrid className="h-5 w-5" />
+          Courts
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMobileTab("players");
+            setAdminPanelTab("players");
+          }}
+          className={cn(
+            "flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer",
+            mobileTab === "players" ? "text-brand-700" : "text-slate-500"
+          )}
+        >
+          <Users className="h-5 w-5" />
+          Waiting ({state.waiting_players.length})
+        </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileTab("tools");
+              if (adminPanelTab === "players") setAdminPanelTab("pairs");
+            }}
+            className={cn(
+              "flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer",
+              mobileTab === "tools" ? "text-brand-700" : "text-slate-500"
+            )}
+          >
+            <Sliders className="h-5 w-5" />
+            Pairs / Swap
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setMobileTab("history")}
+          className={cn(
+            "flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium cursor-pointer",
+            mobileTab === "history" ? "text-brand-700" : "text-slate-500"
+          )}
+        >
+          <History className="h-5 w-5" />
+          History
+        </button>
+      </nav>
+
+      {/* Modals */}
+      <ScoreMatchModal
+        court={scoringCourt}
+        submitting={finishMatchMutation.isPending}
+        onClose={() => setScoringCourt(null)}
+        onSubmit={(matchId, s1, s2) =>
+          finishMatchMutation.mutate({ matchId, team1Score: s1, team2Score: s2 })
+        }
+      />
+
+      {isAdmin && (
+        <AddSessionPlayersModal
+          open={checkInOpen}
+          onClose={() => setCheckInOpen(false)}
+          clubSlug={session.club_slug}
+          sessionUuid={uuid}
+          existingPlayerIds={existingSessionPlayerIds}
+        />
+      )}
+    </div>
+  );
+}

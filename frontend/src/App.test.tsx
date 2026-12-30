@@ -116,4 +116,114 @@ describe("App routing and console shell", () => {
     expect(await screen.findByText("No active session right now")).toBeInTheDocument();
     expect(screen.getAllByText("London Smash").length).toBeGreaterThan(0);
   });
+
+  it("renders LiveSessionPage for a shareable session link", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 })
+        );
+      }
+      if (url.includes("/state")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              session: {
+                id: 1,
+                uuid: "11111111-1111-1111-1111-111111111111",
+                club_slug: "london-smash",
+                club_name: "London Smash",
+                date: "2026-12-30",
+                venue: "Main Hall",
+                active: true,
+                max_courts: 4,
+              },
+              is_admin: false,
+              courts: [
+                {
+                  id: 10,
+                  number: 1,
+                  active: true,
+                  match: {
+                    id: 99,
+                    started_at: "2026-12-30T12:00:00Z",
+                    elapsed_seconds: 120,
+                    team1: [
+                      { id: 1, name: "Alice", gender: "F", mu: null },
+                      { id: 2, name: "Bob", gender: "M", mu: null },
+                    ],
+                    team2: [
+                      { id: 3, name: "Charlie", gender: "M", mu: null },
+                      { id: 4, name: "Dana", gender: "F", mu: null },
+                    ],
+                  },
+                },
+              ],
+              upcoming_matches: [],
+              waiting_players: [],
+              paused_players: [],
+              pairs: [],
+              history: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/s/11111111-1111-1111-1111-111111111111"]);
+    expect(await screen.findByText("Court 1")).toBeInTheDocument();
+    expect(screen.getByText("Alice")).toBeInTheDocument();
+    expect(screen.queryByText("Finish & Score")).not.toBeInTheDocument();
+  });
+
+  it("renders SessionSummaryPage leaderboard", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 })
+        );
+      }
+      if (url.includes("/summary")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              session: {
+                id: 1,
+                uuid: "11111111-1111-1111-1111-111111111111",
+                club_slug: "london-smash",
+                club_name: "London Smash",
+                date: "2026-12-30",
+                venue: "Main Hall",
+                active: false,
+                max_courts: 4,
+              },
+              leaderboard: [
+                {
+                  rank: 1,
+                  player_id: 1,
+                  name: "Alice",
+                  gender: "F",
+                  games: 3,
+                  wins: 3,
+                  losses: 0,
+                  win_rate: 100,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/s/11111111-1111-1111-1111-111111111111/summary"]);
+    expect(await screen.findByText("London Smash · Summary")).toBeInTheDocument();
+    expect(screen.getByText("Alice")).toBeInTheDocument();
+    expect(screen.getByText("100%")).toBeInTheDocument();
+  });
 });

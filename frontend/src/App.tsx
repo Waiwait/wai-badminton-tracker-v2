@@ -9,8 +9,8 @@ import { PaymentsPage } from "@/pages/console/PaymentsPage";
 import { RosterPage } from "@/pages/console/RosterPage";
 import { SessionsPage } from "@/pages/console/SessionsPage";
 import { SettingsPage } from "@/pages/console/SettingsPage";
-import { LivePlaceholderPage } from "@/pages/live/LivePlaceholderPage";
-import { SummaryPlaceholderPage } from "@/pages/summary/SummaryPlaceholderPage";
+import { LiveSessionPage } from "@/pages/live/LiveSessionPage";
+import { SessionSummaryPage } from "@/pages/summary/SessionSummaryPage";
 
 function FullPageLoader() {
   return (
@@ -71,9 +71,9 @@ export default function App() {
         <Route path="settings" element={<SettingsPage />} />
       </Route>
 
-      {/* Public / shareable session routes (implemented in Part 2) */}
-      <Route path="/s/:uuid" element={<LivePlaceholderPage />} />
-      <Route path="/s/:uuid/summary" element={<SummaryPlaceholderPage />} />
+      {/* Public / shareable session routes */}
+      <Route path="/s/:uuid" element={<LiveSessionPage />} />
+      <Route path="/s/:uuid/summary" element={<SessionSummaryPage />} />
 
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
