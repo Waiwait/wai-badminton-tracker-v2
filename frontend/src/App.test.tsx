@@ -409,3 +409,113 @@ describe("Theme (dark mode default)", () => {
     expect(screen.getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
   });
 });
+
+describe("Roster player JSON import", () => {
+  it("imports v1-exported JSON from the RosterPage modal", async () => {
+    let importRequestBody: unknown = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "owner@smash.com",
+              display_name: "Wai",
+              email_verified: true,
+              memberships: [
+                {
+                  id: 10,
+                  role: "owner",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                  },
+                  linked_player: null,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/players")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/players/import")) {
+        importRequestBody = init?.body ? JSON.parse(String(init.body)) : null;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              created: 2,
+              updated: 0,
+              skipped: 0,
+              errors: [],
+              players: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/roster"]);
+    const openBtn = await screen.findByRole("button", { name: /import json/i });
+    fireEvent.click(openBtn);
+
+    const textarea = await screen.findByLabelText(/or paste json/i);
+    fireEvent.change(textarea, {
+      target: {
+        value: JSON.stringify({
+          version: 1,
+          source: "wai-badminton-tracker-v1",
+          players: [
+            { name: "Alice", gender: "F", mu: "28.50", sigma: "3.25" },
+            { name: "Bob", gender: "M", mu: "24.00", sigma: "4.00" },
+          ],
+        }),
+      },
+    });
+
+    expect(await screen.findByText("Ready to import 2 players")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /import \(2\)/i }));
+
+    expect(await screen.findByText(/import complete: 2 added/i)).toBeInTheDocument();
+    expect(importRequestBody).toEqual({
+      on_duplicate: "skip",
+      players: [
+        { name: "Alice", gender: "F", mu: "28.50", sigma: "3.25" },
+        { name: "Bob", gender: "M", mu: "24.00", sigma: "4.00" },
+      ],
+    });
+  });
+});
+

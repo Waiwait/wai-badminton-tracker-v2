@@ -58,6 +58,32 @@ class PlayerUpdateIn(Schema):
     sigma: Decimal | None = None
 
 
+class PlayerImportItemIn(Schema):
+    name: str
+    gender: str = "M"
+    mu: Decimal | float | int | str | None = None
+    sigma: Decimal | float | int | str | None = None
+
+
+class PlayerBulkImportIn(Schema):
+    players: list[PlayerImportItemIn]
+    on_duplicate: Literal["skip", "update"] = "skip"
+
+
+class PlayerImportErrorOut(Schema):
+    index: int
+    name: str
+    reason: str
+
+
+class PlayerBulkImportOut(Schema):
+    created: int
+    updated: int
+    skipped: int
+    errors: list[PlayerImportErrorOut]
+    players: list[PlayerOut]
+
+
 # ---- Sessions ----
 
 
