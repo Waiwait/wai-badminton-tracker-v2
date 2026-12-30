@@ -3,7 +3,7 @@ from typing import Literal
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, Max, Prefetch, Q
+from django.db.models import Count, F, Max, Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja import Router, Status
@@ -86,14 +86,55 @@ from .services import (
 
 router = Router()
 
+MAX_CLUB_VENUES = 50
+MAX_VENUE_LENGTH = 100
+
+
+def _normalize_venues(raw_venues: list[str]) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_venues:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        if len(cleaned) > MAX_VENUE_LENGTH:
+            raise HttpError(
+                400,
+                f"Location name must be {MAX_VENUE_LENGTH} characters or fewer.",
+            )
+        key = cleaned.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(cleaned)
+    if len(normalized) > MAX_CLUB_VENUES:
+        raise HttpError(400, f"A club can have at most {MAX_CLUB_VENUES} saved locations.")
+    return normalized
+
+
+def _maybe_save_club_venue(club: Club, venue: str) -> None:
+    current = list(club.venues) if isinstance(club.venues, list) else []
+    cleaned = venue.strip()
+    if not cleaned or len(cleaned) > MAX_VENUE_LENGTH:
+        return
+    if any(isinstance(v, str) and v.strip().lower() == cleaned.lower() for v in current):
+        return
+    if len(current) >= MAX_CLUB_VENUES:
+        return
+    club.venues = [*current, cleaned]
+    club.save(update_fields=["venues"])
+
 
 def _serialize_club_settings(club: Club) -> ClubSettingsOut:
+    raw_venues = club.venues if isinstance(club.venues, list) else []
+    venues = [v for v in raw_venues if isinstance(v, str) and v.strip()]
     return ClubSettingsOut(
         id=club.id,
         name=club.name,
         slug=club.slug,
         max_courts=club.max_courts,
         timezone=club.timezone,
+        venues=venues,
         games_played_weight=club.games_played_weight,
         fairness_weight=club.fairness_weight,
         played_with_weight=club.played_with_weight,
@@ -148,6 +189,10 @@ def update_club_settings(request, slug: str, payload: ClubSettingsUpdateIn):
             raise HttpError(400, "timezone cannot be empty.")
         club.timezone = tz
         updates.append("timezone")
+
+    if payload.venues is not None:
+        club.venues = _normalize_venues(payload.venues)
+        updates.append("venues")
 
     weight_fields = (
         "games_played_weight",
@@ -417,6 +462,28 @@ def delete_club_player(request, slug: str, player_id: int):
 # ====================== SESSIONS ======================
 
 
+def _sessions_with_counts(club: Club):
+    return (
+        Session.objects.filter(club=club)
+        .select_related("club")
+        .annotate(
+            player_count=Count("player_sessions", distinct=True),
+            match_count=Count(
+                "courts__matches",
+                filter=Q(courts__matches__finished=True, courts__matches__cancelled=False),
+                distinct=True,
+            ),
+        )
+    )
+
+
+def _clean_session_venue(raw: str | None) -> str:
+    cleaned = (raw or "").strip() or "Main Hall"
+    if len(cleaned) > MAX_VENUE_LENGTH:
+        raise HttpError(400, f"Location name must be {MAX_VENUE_LENGTH} characters or fewer.")
+    return cleaned
+
+
 @router.get("/clubs/{slug}/sessions", auth=django_auth, response=list[SessionOut])
 def list_club_sessions(
     request,
@@ -430,11 +497,7 @@ def list_club_sessions(
         "player_sessions",
         queryset=PlayerSession.objects.select_related("player").order_by("player__name"),
     )
-    qs = (
-        Session.objects.filter(club=club)
-        .select_related("club")
-        .prefetch_related(player_sessions_prefetch)
-    )
+    qs = _sessions_with_counts(club).prefetch_related(player_sessions_prefetch)
 
     if scope == "upcoming":
         qs = qs.filter(
@@ -467,12 +530,14 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
     if payload.max_players is not None and not (1 <= payload.max_players <= 500):
         raise HttpError(400, "max_players must be between 1 and 500.")
 
+    venue = _clean_session_venue(payload.venue)
+
     with transaction.atomic():
         session = Session.objects.create(
             club=club,
             date=payload.session_date or timezone.localdate(),
             start_time=payload.start_time,
-            venue=payload.venue.strip() or "Main Hall",
+            venue=venue,
             active=payload.active,
             signup_open=payload.signup_open,
             max_players=payload.max_players,
@@ -484,6 +549,8 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
                     for n in range(1, payload.initial_courts + 1)
                 ]
             )
+        if payload.save_venue:
+            _maybe_save_club_venue(club, venue)
 
     viewer_player_id = (
         Player.objects.filter(club=club, account=request.user)
@@ -496,10 +563,12 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
 @router.patch("/clubs/{slug}/sessions/{session_uuid}", auth=django_auth, response=SessionOut)
 def update_club_session(request, slug: str, session_uuid: UUID, payload: SessionUpdateIn):
     club, _ = require_club_admin(request.user, slug)
-    session = get_object_or_404(Session.objects.select_related("club"), uuid=session_uuid, club=club)
+    session = get_object_or_404(_sessions_with_counts(club), uuid=session_uuid)
 
+    new_venue: str | None = None
     if payload.venue is not None:
-        session.venue = payload.venue.strip() or "Main Hall"
+        new_venue = _clean_session_venue(payload.venue)
+        session.venue = new_venue
     if payload.session_date is not None:
         session.date = payload.session_date
     if payload.clear_start_time:
@@ -517,7 +586,11 @@ def update_club_session(request, slug: str, session_uuid: UUID, payload: Session
             raise HttpError(400, "max_players must be between 1 and 500.")
         session.max_players = payload.max_players
 
-    session.save()
+    with transaction.atomic():
+        session.save()
+        if payload.save_venue and new_venue is not None:
+            _maybe_save_club_venue(club, new_venue)
+
     viewer_player_id = (
         Player.objects.filter(club=club, account=request.user)
         .values_list("id", flat=True)
@@ -536,6 +609,14 @@ def signup_for_session(request, session_uuid: UUID):
 def cancel_session_signup(request, session_uuid: UUID):
     session, _ = require_session_member(request.user, session_uuid)
     return cancel_session_signup_service(session, request.user)
+
+
+@router.delete("/clubs/{slug}/sessions/{session_uuid}", auth=django_auth)
+def delete_club_session(request, slug: str, session_uuid: UUID):
+    club, _ = require_club_admin(request.user, slug)
+    session = get_object_or_404(Session, uuid=session_uuid, club=club)
+    session.delete()
+    return {"status": "ok"}
 
 
 @router.get("/sessions/{session_uuid}/state", response=SessionStateOut)

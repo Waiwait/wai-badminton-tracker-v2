@@ -131,6 +131,7 @@ export function createClubSession(
     signup_open?: boolean;
     max_players?: number | null;
     initial_courts?: number;
+    save_venue?: boolean;
   }
 ): Promise<SessionInfo> {
   return apiPost<SessionInfo>(`/api/tracker/clubs/${encodeURIComponent(slug)}/sessions`, payload);
@@ -148,11 +149,21 @@ export function updateClubSession(
     signup_open?: boolean;
     max_players?: number | null;
     clear_max_players?: boolean;
+    save_venue?: boolean;
   }
 ): Promise<SessionInfo> {
   return apiPatch<SessionInfo>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/sessions/${sessionUuid}`,
     payload
+  );
+}
+
+export function deleteClubSession(
+  slug: string,
+  sessionUuid: string
+): Promise<{ status: string }> {
+  return apiDelete<{ status: string }>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/sessions/${sessionUuid}`
   );
 }
 

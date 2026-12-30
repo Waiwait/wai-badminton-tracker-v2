@@ -14,6 +14,7 @@ class ClubSettingsOut(Schema):
     slug: str
     max_courts: int
     timezone: str
+    venues: list[str]
     games_played_weight: int
     fairness_weight: int
     played_with_weight: int
@@ -26,6 +27,7 @@ class ClubSettingsUpdateIn(Schema):
     name: str | None = None
     max_courts: int | None = None
     timezone: str | None = None
+    venues: list[str] | None = None
     games_played_weight: int | None = None
     fairness_weight: int | None = None
     played_with_weight: int | None = None
@@ -149,6 +151,7 @@ class SessionOut(Schema):
     max_players: int | None = None
     max_courts: int
     player_count: int = 0
+    match_count: int = 0
     is_signed_up: bool = False
     signed_up_players: list[SessionSignedUpPlayerOut] = []
 
@@ -161,6 +164,7 @@ class SessionCreateIn(Schema):
     signup_open: bool = True
     max_players: int | None = None
     initial_courts: int = 0
+    save_venue: bool = False
 
 
 class SessionUpdateIn(Schema):
@@ -172,6 +176,7 @@ class SessionUpdateIn(Schema):
     signup_open: bool | None = None
     max_players: int | None = None
     clear_max_players: bool = False
+    save_venue: bool = False
 
 
 # ---- Live Session State ----

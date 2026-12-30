@@ -87,6 +87,7 @@ export interface ClubSettings {
   slug: string;
   max_courts: number;
   timezone: string;
+  venues: string[];
   games_played_weight: number;
   fairness_weight: number;
   played_with_weight: number;
@@ -182,6 +183,7 @@ export interface SessionInfo {
   max_players?: number | null;
   max_courts: number;
   player_count?: number;
+  match_count?: number;
   is_signed_up?: boolean;
   signed_up_players?: SessionSignedUpPlayer[];
 }

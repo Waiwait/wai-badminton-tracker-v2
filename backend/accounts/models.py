@@ -109,6 +109,10 @@ class EmailLoginChallenge(models.Model):
         return f"EmailLoginChallenge({self.email}, {state})"
 
 
+def default_club_venues() -> list[str]:
+    return ["Main Hall"]
+
+
 class Club(models.Model):
     name = models.CharField(max_length=120)
     slug = models.SlugField(max_length=120, unique=True)
@@ -117,6 +121,11 @@ class Club(models.Model):
         validators=[MinValueValidator(1), MaxValueValidator(50)],
     )
     timezone = models.CharField(max_length=64, default="Europe/London")
+    venues = models.JSONField(
+        default=default_club_venues,
+        blank=True,
+        help_text="Saved session locations shown in the session dropdown.",
+    )
 
     # Per-club matchmaking weights
     games_played_weight = models.PositiveIntegerField(

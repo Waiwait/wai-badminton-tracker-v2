@@ -37,7 +37,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useToast } from "@/components/ui/Toast";
-import { cn } from "@/lib/utils";
+import { cn, formatSessionDate } from "@/lib/utils";
 import { AddSessionPlayersModal } from "./AddSessionPlayersModal";
 import { AdminControlsPanel } from "./AdminControlsPanel";
 import { CourtCard } from "./CourtCard";
@@ -293,7 +293,7 @@ export function LiveSessionPage() {
                 </Badge>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {session.venue} · {session.date}
+                {session.venue} · {formatSessionDate(session.date)}
                 {formattedStartTime ? ` · ${formattedStartTime}` : ""}
               </p>
             </div>

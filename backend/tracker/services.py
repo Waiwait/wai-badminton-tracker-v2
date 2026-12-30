@@ -130,6 +130,7 @@ def serialize_session(
         max_players=session.max_players,
         max_courts=session.club.max_courts,
         player_count=len(signed_up_players),
+        match_count=getattr(session, "match_count", 0) or 0,
         is_signed_up=is_signed_up,
         signed_up_players=signed_up_players,
     )
