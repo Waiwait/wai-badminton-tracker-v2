@@ -157,7 +157,7 @@ EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = int(os.getenv("EMAIL_LOGIN_RESEND_COOLDOWN
 EMAIL_LOGIN_MAX_REQUESTS_PER_WINDOW = int(os.getenv("EMAIL_LOGIN_MAX_REQUESTS_PER_WINDOW", "5"))
 EMAIL_LOGIN_MAX_CODE_ATTEMPTS = int(os.getenv("EMAIL_LOGIN_MAX_CODE_ATTEMPTS", "5"))
 
-RESEND_API_KEY = os.getenv("RESEND_API_KEY", "").strip()
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
 EMAIL_HOST = os.getenv("EMAIL_HOST", "").strip()
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
@@ -166,10 +166,8 @@ EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() == "true"
 EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() == "true"
 DEFAULT_FROM_EMAIL = os.getenv(
     "DEFAULT_FROM_EMAIL",
-    "Wai Badminton Tracker <onboarding@resend.dev>"
-    if RESEND_API_KEY
-    else "Wai Badminton Tracker <noreply@localhost>",
-)
+    "Wai Badminton Tracker <noreply@localhost>",
+).strip()
 
 if TESTING:
     EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"

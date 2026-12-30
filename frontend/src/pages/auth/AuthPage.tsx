@@ -283,7 +283,7 @@ export function AuthPage() {
                   <p>
                     Configure Google OAuth (<code>GOOGLE_CLIENT_ID</code> &amp;{" "}
                     <code>GOOGLE_CLIENT_SECRET</code>) or an email provider (
-                    <code>RESEND_API_KEY</code> or <code>EMAIL_HOST</code>) to enable sign-in.
+                    <code>BREVO_API_KEY</code> or <code>EMAIL_HOST</code>) to enable sign-in.
                   </p>
                 </div>
               )}
