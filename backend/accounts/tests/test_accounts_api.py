@@ -25,8 +25,6 @@ def make_fake_id_token(claims: dict) -> str:
     header = base64.urlsafe_b64encode(json.dumps({"alg": "RS256"}).encode()).rstrip(b"=").decode()
     payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
     return f"{header}.{payload}.fake-signature"
-
-
 @pytest.mark.django_db
 def test_password_signup_and_login_endpoints_are_removed(client):
     signup_resp = post_json(
@@ -102,6 +100,8 @@ def test_passwordless_email_code_login_logout_and_profile_update(client):
     body = verify_resp.json()
     assert body["email"] == "owner@example.com"
     assert body["email_verified"] is True
+    assert body["is_superuser"] is False
+    assert body["can_create_clubs"] is False
 
     account = Account.objects.get(email="owner@example.com")
     assert not account.has_usable_password()
@@ -285,12 +285,13 @@ def test_google_oauth_start_callback_linking_and_security(client, settings, monk
 
 @pytest.mark.django_db
 def test_club_creation_join_request_and_admin_player_linking(client):
-    # 1. Owner signs up and creates a club
+    # 1. Owner with club creator permission creates a club
     owner = Account.objects.create_user(
         email="owner@club.com",
         password=None,
         display_name="Club Owner",
         email_verified=True,
+        can_create_clubs=True,
     )
     client.force_login(owner)
 
@@ -436,3 +437,190 @@ def test_admin_cannot_link_player_from_another_club_or_already_claimed(client):
     free_player.refresh_from_db()
     assert free_player.account is None
     assert free_player.verified is False
+
+
+@pytest.mark.django_db
+def test_club_creation_restricted_to_granted_users_and_superadmins(client):
+    regular = Account.objects.create_user(
+        email="regular@example.com",
+        password="StrongPassword123!",
+        display_name="Regular User",
+    )
+    superadmin = Account.objects.create_superuser(
+        email="super@example.com",
+        password="StrongPassword123!",
+        display_name="Super Admin",
+    )
+
+    # Regular user cannot create a club by default
+    client.force_login(regular)
+    denied = post_json(client, "/api/accounts/clubs", {"name": "Blocked Club"})
+    assert denied.status_code == 403
+    assert not Club.objects.filter(slug="blocked-club").exists()
+
+    # Superadmin grants club creation permission via global admin API
+    client.force_login(superadmin)
+    grant = patch_json(
+        client,
+        f"/api/accounts/admin/users/{regular.id}",
+        {"can_create_clubs": True},
+    )
+    assert grant.status_code == 200
+    assert grant.json()["can_create_clubs"] is True
+
+    # Now regular user can create a club
+    client.force_login(regular)
+    me_body = client.get("/api/accounts/me").json()
+    assert me_body["can_create_clubs"] is True
+    assert me_body["is_superuser"] is False
+
+    allowed = post_json(client, "/api/accounts/clubs", {"name": "Allowed Club"})
+    assert allowed.status_code == 201
+    assert allowed.json()["slug"] == "allowed-club"
+
+    # Revoking permission prevents creating any more clubs
+    client.force_login(superadmin)
+    revoke = patch_json(
+        client,
+        f"/api/accounts/admin/users/{regular.id}",
+        {"can_create_clubs": False},
+    )
+    assert revoke.status_code == 200
+    assert revoke.json()["can_create_clubs"] is False
+
+    client.force_login(regular)
+    denied_again = post_json(client, "/api/accounts/clubs", {"name": "Second Club"})
+    assert denied_again.status_code == 403
+
+    # Superadmin can always create clubs
+    client.force_login(superadmin)
+    super_club = post_json(client, "/api/accounts/clubs", {"name": "Super Club"})
+    assert super_club.status_code == 201
+
+
+@pytest.mark.django_db
+def test_global_admin_panel_access_controls_and_endpoints(client):
+    regular = Account.objects.create_user(
+        email="player@example.com",
+        password="StrongPassword123!",
+        display_name="Player One",
+    )
+    club_creator = Account.objects.create_user(
+        email="creator@example.com",
+        password="StrongPassword123!",
+        display_name="Club Creator",
+        can_create_clubs=True,
+    )
+    superadmin = Account.objects.create_superuser(
+        email="boss@example.com",
+        password="StrongPassword123!",
+        display_name="Platform Boss",
+    )
+
+    club = Club.objects.create(name="Ace Club", slug="ace-club")
+    ClubMembership.objects.create(
+        club=club,
+        account=club_creator,
+        role=ClubMembership.Role.OWNER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    ClubMembership.objects.create(
+        club=club,
+        account=regular,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    Player.objects.create(club=club, name="Player One", gender="M")
+
+    # Unauthenticated requests rejected with 401
+    assert client.get("/api/accounts/admin/users").status_code == 401
+    assert client.get("/api/accounts/admin/clubs").status_code == 401
+
+    # Regular user and non-superadmin club creator rejected with 403
+    for account in (regular, club_creator):
+        client.force_login(account)
+        assert client.get("/api/accounts/admin/users").status_code == 403
+        assert (
+            patch_json(
+                client,
+                f"/api/accounts/admin/users/{regular.id}",
+                {"can_create_clubs": True},
+            ).status_code
+            == 403
+        )
+        assert client.get("/api/accounts/admin/clubs").status_code == 403
+
+    # Superadmin can list and search users
+    client.force_login(superadmin)
+    users_resp = client.get("/api/accounts/admin/users")
+    assert users_resp.status_code == 200
+    users_data = users_resp.json()
+    assert len(users_data) == 3
+    assert users_data[0]["email"] == "boss@example.com"
+    assert users_data[0]["is_superuser"] is True
+
+    search_resp = client.get("/api/accounts/admin/users?q=creator")
+    assert search_resp.status_code == 200
+    assert [u["email"] for u in search_resp.json()] == ["creator@example.com"]
+    assert search_resp.json()[0]["clubs"][0]["club_slug"] == "ace-club"
+
+    # Superadmin cannot demote or deactivate themselves, or strip can_create_clubs from a superadmin
+    assert (
+        patch_json(
+            client,
+            f"/api/accounts/admin/users/{superadmin.id}",
+            {"is_superuser": False},
+        ).status_code
+        == 400
+    )
+    assert (
+        patch_json(
+            client,
+            f"/api/accounts/admin/users/{superadmin.id}",
+            {"is_active": False},
+        ).status_code
+        == 400
+    )
+    assert (
+        patch_json(
+            client,
+            f"/api/accounts/admin/users/{superadmin.id}",
+            {"can_create_clubs": False},
+        ).status_code
+        == 400
+    )
+
+    # Superadmin can promote and demote another user
+    promote = patch_json(
+        client,
+        f"/api/accounts/admin/users/{regular.id}",
+        {"is_superuser": True},
+    )
+    assert promote.status_code == 200
+    assert promote.json()["is_superuser"] is True
+    assert promote.json()["can_create_clubs"] is True
+
+    regular.refresh_from_db()
+    assert regular.is_superuser is True
+    assert regular.is_staff is True
+    assert regular.can_create_clubs is True
+
+    demote = patch_json(
+        client,
+        f"/api/accounts/admin/users/{regular.id}",
+        {"is_superuser": False},
+    )
+    assert demote.status_code == 200
+    assert demote.json()["is_superuser"] is False
+
+    # Superadmin can list all clubs with summary metrics and owners
+    clubs_resp = client.get("/api/accounts/admin/clubs")
+    assert clubs_resp.status_code == 200
+    clubs_data = clubs_resp.json()
+    assert len(clubs_data) == 1
+    assert clubs_data[0]["slug"] == "ace-club"
+    assert clubs_data[0]["member_count"] == 2
+    assert clubs_data[0]["player_count"] == 1
+    assert clubs_data[0]["session_count"] == 0
+    assert clubs_data[0]["owners"] == ["creator@example.com"]
+

@@ -1,0 +1,590 @@
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Building2,
+  CalendarDays,
+  LogOut,
+  Search,
+  Shield,
+  ShieldCheck,
+  ShieldOff,
+  Users,
+} from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+
+import { listGlobalClubs, listGlobalUsers, updateGlobalUser } from "@/api/accounts";
+import { ApiError } from "@/api/client";
+import type { GlobalUserAdmin } from "@/api/types";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
+import { useToast } from "@/components/ui/Toast";
+import { useAuth } from "@/context/AuthContext";
+import { cn } from "@/lib/utils";
+import { BrandMark } from "@/pages/auth/AuthPage";
+
+type UserFilter = "all" | "club_creators" | "superadmins" | "regular";
+
+function formatShortDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+export function GlobalAdminPage() {
+  const { user, isSuperadmin, logout } = useAuth();
+  const { notify } = useToast();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  const [tab, setTab] = useState<"users" | "clubs">("users");
+  const [userSearch, setUserSearch] = useState("");
+  const [userFilter, setUserFilter] = useState<UserFilter>("all");
+  const [clubSearch, setClubSearch] = useState("");
+  const [pendingUserId, setPendingUserId] = useState<number | null>(null);
+  const [superadminTarget, setSuperadminTarget] = useState<{
+    account: GlobalUserAdmin;
+    promote: boolean;
+  } | null>(null);
+
+  const { data: users = [], isLoading: loadingUsers } = useQuery({
+    queryKey: ["admin", "users"],
+    queryFn: () => listGlobalUsers(),
+    enabled: isSuperadmin,
+  });
+
+  const { data: clubs = [], isLoading: loadingClubs } = useQuery({
+    queryKey: ["admin", "clubs"],
+    queryFn: () => listGlobalClubs(),
+    enabled: isSuperadmin,
+  });
+
+  const updateUserMutation = useMutation({
+    mutationFn: (args: {
+      userId: number;
+      payload: { can_create_clubs?: boolean; is_superuser?: boolean; is_active?: boolean };
+      successMessage: string;
+    }) => {
+      setPendingUserId(args.userId);
+      return updateGlobalUser(args.userId, args.payload);
+    },
+    onSuccess: (updated, vars) => {
+      queryClient.setQueryData<GlobalUserAdmin[]>(["admin", "users"], (prev) =>
+        prev ? prev.map((u) => (u.id === updated.id ? updated : u)) : prev
+      );
+      queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
+      setSuperadminTarget(null);
+      notify(vars.successMessage);
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not update user permissions", "error");
+    },
+    onSettled: () => {
+      setPendingUserId(null);
+    },
+  });
+
+  if (!isSuperadmin) {
+    return (
+      <main className="min-h-screen flex items-center justify-center p-6 bg-canvas">
+        <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 text-center space-y-4 shadow-xs">
+          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300">
+            <Shield className="h-5 w-5" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+              Superadmin access required
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Only platform superadmins can view and manage global user permissions.
+            </p>
+          </div>
+          <Link to="/onboarding" className="block">
+            <Button className="w-full">Back to your clubs</Button>
+          </Link>
+        </div>
+      </main>
+    );
+  }
+
+  const clubCreatorCount = users.filter((u) => u.can_create_clubs).length;
+  const superadminCount = users.filter((u) => u.is_superuser).length;
+
+  const filteredUsers = users.filter((u) => {
+    if (userFilter === "club_creators" && (!u.can_create_clubs || u.is_superuser)) return false;
+    if (userFilter === "superadmins" && !u.is_superuser) return false;
+    if (userFilter === "regular" && (u.can_create_clubs || u.is_superuser)) return false;
+    if (userSearch.trim()) {
+      const q = userSearch.trim().toLowerCase();
+      return (
+        u.email.toLowerCase().includes(q) || u.display_name.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const filteredClubs = clubs.filter((c) => {
+    if (!clubSearch.trim()) return true;
+    const q = clubSearch.trim().toLowerCase();
+    return (
+      c.name.toLowerCase().includes(q) ||
+      c.slug.toLowerCase().includes(q) ||
+      c.owners.some((owner) => owner.toLowerCase().includes(q))
+    );
+  });
+
+  function handleToggleClubCreator(target: GlobalUserAdmin) {
+    const nextValue = !target.can_create_clubs;
+    updateUserMutation.mutate({
+      userId: target.id,
+      payload: { can_create_clubs: nextValue },
+      successMessage: nextValue
+        ? `Granted club creator access to ${target.display_name || target.email}`
+        : `Revoked club creator access from ${target.display_name || target.email}`,
+    });
+  }
+
+  function handleConfirmSuperadmin() {
+    if (!superadminTarget) return;
+    const { account, promote } = superadminTarget;
+    updateUserMutation.mutate({
+      userId: account.id,
+      payload: { is_superuser: promote },
+      successMessage: promote
+        ? `${account.display_name || account.email} is now a superadmin`
+        : `Removed superadmin access from ${account.display_name || account.email}`,
+    });
+  }
+
+  const filterButtons: { id: UserFilter; label: string }[] = [
+    { id: "all", label: "All" },
+    { id: "club_creators", label: "Club creators" },
+    { id: "superadmins", label: "Superadmins" },
+    { id: "regular", label: "Regular" },
+  ];
+
+  return (
+    <div className="min-h-screen bg-canvas">
+      <header className="border-b border-slate-200/80 dark:border-slate-800 bg-white dark:bg-surface sticky top-0 z-30">
+        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6 gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandMark />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                  Global Admin
+                </span>
+                <Badge tone="amber">Superadmin</Badge>
+              </div>
+              <span className="text-xs text-slate-500 dark:text-slate-400 truncate block">
+                {user?.email}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Link to="/onboarding">
+              <Button variant="secondary" size="sm">
+                <Building2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Your clubs</span>
+                <span className="sm:hidden">Clubs</span>
+              </Button>
+            </Link>
+            <ThemeToggle />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={async () => {
+                await logout();
+                navigate("/login", { replace: true });
+              }}
+            >
+              <LogOut className="h-4 w-4" />
+              <span className="hidden sm:inline">Sign out</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 space-y-6">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
+            Platform administration
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Control which users are allowed to create new clubs and monitor clubs across the
+            platform.
+          </p>
+        </div>
+
+        {/* Summary KPI Strip */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 shadow-2xs">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total users</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+              {users.length}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 shadow-2xs">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Club creators</p>
+            <p className="mt-1 text-2xl font-bold text-brand-700 dark:text-brand-300 tabular-nums">
+              {clubCreatorCount}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 shadow-2xs">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Superadmins</p>
+            <p className="mt-1 text-2xl font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+              {superadminCount}
+            </p>
+          </div>
+          <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 shadow-2xs">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total clubs</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+              {clubs.length}
+            </p>
+          </div>
+        </section>
+
+        {/* Tab Bar */}
+        <div
+          role="tablist"
+          aria-label="Global admin sections"
+          className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800/80 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "users"}
+            onClick={() => setTab("users")}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors cursor-pointer",
+              tab === "users"
+                ? "bg-white dark:bg-surface text-slate-900 dark:text-slate-100 shadow-2xs"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            )}
+          >
+            <Users className="h-4 w-4" />
+            Users
+            <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-xs tabular-nums">
+              {users.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "clubs"}
+            onClick={() => setTab("clubs")}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors cursor-pointer",
+              tab === "clubs"
+                ? "bg-white dark:bg-surface text-slate-900 dark:text-slate-100 shadow-2xs"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            )}
+          >
+            <Building2 className="h-4 w-4" />
+            Clubs
+            <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-xs tabular-nums">
+              {clubs.length}
+            </span>
+          </button>
+        </div>
+
+        {/* Users Tab */}
+        {tab === "users" && (
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <input
+                  type="search"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search by name or email..."
+                  aria-label="Search users"
+                  className="block w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-9 pr-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-600/15 dark:focus:ring-brand-400/20"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {filterButtons.map((btn) => (
+                  <button
+                    key={btn.id}
+                    type="button"
+                    onClick={() => setUserFilter(btn.id)}
+                    className={cn(
+                      "rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                      userFilter === btn.id
+                        ? "bg-brand-700 text-white dark:bg-brand-600"
+                        : "bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    )}
+                  >
+                    {btn.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {loadingUsers ? (
+              <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                Loading users...
+              </div>
+            ) : filteredUsers.length === 0 ? (
+              <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                No users match your current filter.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredUsers.map((account) => {
+                  const isSelf = account.id === user?.id;
+                  const isBusy = pendingUserId === account.id;
+
+                  return (
+                    <div
+                      key={account.id}
+                      className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 shadow-2xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4"
+                    >
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {account.display_name || account.email}
+                          </span>
+                          {isSelf && <Badge tone="sky">You</Badge>}
+                          {account.is_superuser ? (
+                            <Badge tone="amber">
+                              <Shield className="h-3 w-3" />
+                              Superadmin
+                            </Badge>
+                          ) : account.can_create_clubs ? (
+                            <Badge tone="brand">
+                              <ShieldCheck className="h-3 w-3" />
+                              Club Creator
+                            </Badge>
+                          ) : (
+                            <Badge tone="neutral">Regular</Badge>
+                          )}
+                          {!account.is_active && <Badge tone="rose">Inactive</Badge>}
+                        </div>
+
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {account.email} · Joined {formatShortDate(account.date_joined)}
+                        </p>
+
+                        {account.clubs.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {account.clubs.map((c) => (
+                              <span
+                                key={`${account.id}-${c.club_id}`}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800/90 px-2 py-0.5 text-[11px] text-slate-600 dark:text-slate-300"
+                              >
+                                <span className="font-medium">{c.club_name}</span>
+                                <span className="text-slate-400 dark:text-slate-500">
+                                  ({c.role}
+                                  {c.status !== "approved" ? ` · ${c.status}` : ""})
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {account.is_superuser ? (
+                          <>
+                            <span className="text-xs text-slate-500 dark:text-slate-400 px-2">
+                              Can always create clubs
+                            </span>
+                            {!isSelf && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  setSuperadminTarget({ account, promote: false })
+                                }
+                              >
+                                Revoke superadmin
+                              </Button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {account.can_create_clubs ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                loading={isBusy}
+                                onClick={() => handleToggleClubCreator(account)}
+                              >
+                                <ShieldOff className="h-3.5 w-3.5 text-rose-500" />
+                                Revoke club creator
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                loading={isBusy}
+                                onClick={() => handleToggleClubCreator(account)}
+                              >
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                                Grant club creator
+                              </Button>
+                            )}
+
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={isBusy}
+                              onClick={() => setSuperadminTarget({ account, promote: true })}
+                            >
+                              <Shield className="h-3.5 w-3.5" />
+                              Make superadmin
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Clubs Tab */}
+        {tab === "clubs" && (
+          <section className="space-y-4">
+            <div className="relative max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                type="search"
+                value={clubSearch}
+                onChange={(e) => setClubSearch(e.target.value)}
+                placeholder="Search clubs or owners..."
+                aria-label="Search clubs"
+                className="block w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-9 pr-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-600/15 dark:focus:ring-brand-400/20"
+              />
+            </div>
+
+            {loadingClubs ? (
+              <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                Loading clubs...
+              </div>
+            ) : filteredClubs.length === 0 ? (
+              <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                No clubs found.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredClubs.map((club) => (
+                  <div
+                    key={club.id}
+                    className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-5 shadow-2xs space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h3 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {club.name}
+                        </h3>
+                        <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
+                          /c/{club.slug}
+                        </p>
+                      </div>
+                      <Badge tone="neutral">{club.max_courts} courts</Badge>
+                    </div>
+
+                    <div className="text-xs text-slate-500 dark:text-slate-400 space-y-1">
+                      <p className="truncate">
+                        Owner{club.owners.length === 1 ? "" : "s"}:{" "}
+                        <span className="text-slate-700 dark:text-slate-300">
+                          {club.owners.length > 0 ? club.owners.join(", ") : "None"}
+                        </span>
+                      </p>
+                      <p>
+                        Created {formatShortDate(club.created_at)} · {club.timezone}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-center">
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 py-2">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                          {club.member_count}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Members
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 py-2">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                          {club.player_count}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Players
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 py-2">
+                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums flex items-center justify-center gap-1">
+                          <CalendarDays className="h-3 w-3 text-slate-400" />
+                          {club.session_count}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Sessions
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+
+      <Modal
+        open={Boolean(superadminTarget)}
+        onClose={() => setSuperadminTarget(null)}
+        title={
+          superadminTarget?.promote
+            ? "Promote user to superadmin?"
+            : "Revoke superadmin access?"
+        }
+        description={
+          superadminTarget
+            ? superadminTarget.account.email
+            : undefined
+        }
+      >
+        {superadminTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {superadminTarget.promote
+                ? "Superadmins can view all users and clubs, grant or revoke club creation permissions, and access Django Admin."
+                : "This user will lose access to the Global Admin panel and Django Admin. Their existing club memberships will remain unchanged."}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setSuperadminTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant={superadminTarget.promote ? "primary" : "danger"}
+                size="sm"
+                loading={updateUserMutation.isPending}
+                onClick={handleConfirmSuperadmin}
+              >
+                {superadminTarget.promote ? "Promote to superadmin" : "Revoke superadmin"}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

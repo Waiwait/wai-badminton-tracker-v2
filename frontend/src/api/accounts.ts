@@ -1,5 +1,13 @@
 import { apiFetch, apiPatch, apiPost } from "./client";
-import type { Account, AuthConfig, ClubMemberAdmin, ClubSummary, Membership } from "./types";
+import type {
+  Account,
+  AuthConfig,
+  ClubMemberAdmin,
+  ClubSummary,
+  GlobalClubAdmin,
+  GlobalUserAdmin,
+  Membership,
+} from "./types";
 
 export function fetchMe(): Promise<Account> {
   return apiFetch<Account>("/api/accounts/me");
@@ -84,4 +92,24 @@ export function linkMemberPlayer(
     `/api/accounts/clubs/${encodeURIComponent(slug)}/memberships/${membershipId}/link-player`,
     { player_id: playerId }
   );
+}
+
+export function listGlobalUsers(q?: string): Promise<GlobalUserAdmin[]> {
+  const qs = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+  return apiFetch<GlobalUserAdmin[]>(`/api/accounts/admin/users${qs}`);
+}
+
+export function updateGlobalUser(
+  userId: number,
+  payload: {
+    can_create_clubs?: boolean;
+    is_superuser?: boolean;
+    is_active?: boolean;
+  }
+): Promise<GlobalUserAdmin> {
+  return apiPatch<GlobalUserAdmin>(`/api/accounts/admin/users/${userId}`, payload);
+}
+
+export function listGlobalClubs(): Promise<GlobalClubAdmin[]> {
+  return apiFetch<GlobalClubAdmin[]>("/api/accounts/admin/clubs");
 }

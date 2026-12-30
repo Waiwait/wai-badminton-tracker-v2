@@ -27,7 +27,43 @@ export interface Account {
   email: string;
   display_name: string;
   email_verified: boolean;
+  is_superuser: boolean;
+  can_create_clubs: boolean;
   memberships: Membership[];
+}
+
+export interface UserClubBrief {
+  club_id: number;
+  club_name: string;
+  club_slug: string;
+  role: "owner" | "admin" | "member";
+  status: "pending" | "approved" | "rejected";
+}
+
+export interface GlobalUserAdmin {
+  id: number;
+  email: string;
+  display_name: string;
+  email_verified: boolean;
+  is_active: boolean;
+  is_superuser: boolean;
+  can_create_clubs: boolean;
+  date_joined: string;
+  last_login: string | null;
+  clubs: UserClubBrief[];
+}
+
+export interface GlobalClubAdmin {
+  id: number;
+  name: string;
+  slug: string;
+  max_courts: number;
+  timezone: string;
+  created_at: string;
+  member_count: number;
+  player_count: number;
+  session_count: number;
+  owners: string[];
 }
 
 export interface AuthConfig {
