@@ -22,6 +22,7 @@ class AccountManager(BaseUserManager):
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
         extra_fields.setdefault("email_verified", True)
+        extra_fields.setdefault("can_create_clubs", True)
 
         if extra_fields.get("is_staff") is not True:
             raise ValueError("Superuser must have is_staff=True.")
@@ -35,6 +36,10 @@ class Account(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True)
     display_name = models.CharField(max_length=120, blank=True)
     email_verified = models.BooleanField(default=False)
+    can_create_clubs = models.BooleanField(
+        default=False,
+        help_text="Allows this user to create new clubs.",
+    )
 
     is_staff = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
@@ -47,6 +52,10 @@ class Account(AbstractBaseUser, PermissionsMixin):
 
     class Meta:
         ordering = ["email"]
+
+    @property
+    def has_club_creation_permission(self) -> bool:
+        return bool(self.is_superuser or self.can_create_clubs)
 
     def __str__(self) -> str:
         return self.display_name or self.email

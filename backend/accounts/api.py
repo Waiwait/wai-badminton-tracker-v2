@@ -1,9 +1,11 @@
+from datetime import datetime
 from typing import Literal
 
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Count, Prefetch, Q
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
@@ -14,7 +16,7 @@ from ninja.security import django_auth
 from tracker.models import Player
 
 from .models import Account, Club, ClubMembership
-from .permissions import require_club_admin
+from .permissions import require_club_admin, require_club_creator, require_superadmin
 
 router = Router()
 
@@ -60,6 +62,8 @@ class AccountOut(Schema):
     email: str
     display_name: str
     email_verified: bool
+    is_superuser: bool
+    can_create_clubs: bool
     memberships: list[MembershipOut] = []
 
 
@@ -88,6 +92,46 @@ class ReviewMembershipIn(Schema):
 
 class LinkPlayerIn(Schema):
     player_id: int | None = None
+
+
+class UserClubBriefOut(Schema):
+    club_id: int
+    club_name: str
+    club_slug: str
+    role: str
+    status: str
+
+
+class GlobalUserAdminOut(Schema):
+    id: int
+    email: str
+    display_name: str
+    email_verified: bool
+    is_active: bool
+    is_superuser: bool
+    can_create_clubs: bool
+    date_joined: datetime
+    last_login: datetime | None = None
+    clubs: list[UserClubBriefOut] = []
+
+
+class GlobalUserUpdateIn(Schema):
+    can_create_clubs: bool | None = None
+    is_superuser: bool | None = None
+    is_active: bool | None = None
+
+
+class GlobalClubAdminOut(Schema):
+    id: int
+    name: str
+    slug: str
+    max_courts: int
+    timezone: str
+    created_at: datetime
+    member_count: int
+    player_count: int
+    session_count: int
+    owners: list[str] = []
 
 
 # ---- Serialization helpers ----
@@ -132,7 +176,37 @@ def _serialize_account(account: Account) -> AccountOut:
         email=account.email,
         display_name=account.display_name,
         email_verified=account.email_verified,
+        is_superuser=account.is_superuser,
+        can_create_clubs=account.has_club_creation_permission,
         memberships=membership_items,
+    )
+
+
+def _serialize_global_user(account: Account) -> GlobalUserAdminOut:
+    memberships = sorted(
+        account.club_memberships.all(),
+        key=lambda m: (m.club.name.lower(), m.id),
+    )
+    return GlobalUserAdminOut(
+        id=account.id,
+        email=account.email,
+        display_name=account.display_name,
+        email_verified=account.email_verified,
+        is_active=account.is_active,
+        is_superuser=account.is_superuser,
+        can_create_clubs=account.has_club_creation_permission,
+        date_joined=account.date_joined,
+        last_login=account.last_login,
+        clubs=[
+            UserClubBriefOut(
+                club_id=m.club_id,
+                club_name=m.club.name,
+                club_slug=m.club.slug,
+                role=m.role,
+                status=m.status,
+            )
+            for m in memberships
+        ],
     )
 
 
@@ -246,6 +320,8 @@ def me(request):
 
 @router.post("/clubs", auth=django_auth, response={201: ClubSummaryOut})
 def create_club(request, payload: ClubCreateIn):
+    require_club_creator(request.user)
+
     name = payload.name.strip()
     if not name:
         raise HttpError(400, "Club name is required.")
@@ -414,3 +490,106 @@ def link_member_player(
         linked_player = _link_player_to_account(club, membership.account, payload.player_id)
 
     return _serialize_club_member(membership, linked_player)
+
+
+# ---- Global Superadmin endpoints ----
+
+
+@router.get("/admin/users", auth=django_auth, response=list[GlobalUserAdminOut])
+def list_global_users(request, q: str | None = None):
+    require_superadmin(request.user)
+
+    qs = Account.objects.prefetch_related("club_memberships__club").order_by(
+        "-is_superuser", "-can_create_clubs", "-date_joined", "email"
+    )
+    if q and q.strip():
+        term = q.strip()
+        qs = qs.filter(Q(email__icontains=term) | Q(display_name__icontains=term))
+
+    return [_serialize_global_user(account) for account in qs]
+
+
+@router.patch("/admin/users/{user_id}", auth=django_auth, response=GlobalUserAdminOut)
+def update_global_user(request, user_id: int, payload: GlobalUserUpdateIn):
+    require_superadmin(request.user)
+    target = get_object_or_404(
+        Account.objects.prefetch_related("club_memberships__club"),
+        id=user_id,
+    )
+
+    if target.id == request.user.id:
+        if payload.is_superuser is False:
+            raise HttpError(400, "You cannot remove your own superadmin privileges.")
+        if payload.is_active is False:
+            raise HttpError(400, "You cannot deactivate your own account.")
+
+    update_fields: list[str] = []
+
+    if payload.is_superuser is not None:
+        target.is_superuser = payload.is_superuser
+        target.is_staff = payload.is_superuser
+        update_fields.extend(["is_superuser", "is_staff"])
+        if payload.is_superuser and not target.can_create_clubs:
+            target.can_create_clubs = True
+            update_fields.append("can_create_clubs")
+
+    if payload.can_create_clubs is not None:
+        if target.is_superuser and payload.can_create_clubs is False:
+            raise HttpError(400, "Superadmins always have permission to create clubs.")
+        target.can_create_clubs = payload.can_create_clubs
+        if "can_create_clubs" not in update_fields:
+            update_fields.append("can_create_clubs")
+
+    if payload.is_active is not None:
+        target.is_active = payload.is_active
+        update_fields.append("is_active")
+
+    if update_fields:
+        target.save(update_fields=update_fields)
+
+    return _serialize_global_user(target)
+
+
+@router.get("/admin/clubs", auth=django_auth, response=list[GlobalClubAdminOut])
+def list_global_clubs(request):
+    require_superadmin(request.user)
+
+    owner_prefetch = Prefetch(
+        "memberships",
+        queryset=ClubMembership.objects.filter(
+            role=ClubMembership.Role.OWNER,
+            status=ClubMembership.Status.APPROVED,
+        ).select_related("account"),
+        to_attr="owner_memberships",
+    )
+
+    clubs = (
+        Club.objects.annotate(
+            member_count=Count(
+                "memberships",
+                filter=Q(memberships__status=ClubMembership.Status.APPROVED),
+                distinct=True,
+            ),
+            player_count=Count("players", distinct=True),
+            session_count=Count("sessions", distinct=True),
+        )
+        .prefetch_related(owner_prefetch)
+        .order_by("-created_at", "name")
+    )
+
+    return [
+        GlobalClubAdminOut(
+            id=club.id,
+            name=club.name,
+            slug=club.slug,
+            max_courts=club.max_courts,
+            timezone=club.timezone,
+            created_at=club.created_at,
+            member_count=club.member_count,
+            player_count=club.player_count,
+            session_count=club.session_count,
+            owners=[m.account.email for m in club.owner_memberships],
+        )
+        for club in clubs
+    ]
+

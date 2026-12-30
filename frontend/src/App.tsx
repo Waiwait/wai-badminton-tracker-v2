@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
 import { useAuth } from "@/context/AuthContext";
+import { GlobalAdminPage } from "@/pages/admin/GlobalAdminPage";
 import { AuthPage } from "@/pages/auth/AuthPage";
 import { OnboardingPage } from "@/pages/auth/OnboardingPage";
 import { ConsoleLayout } from "@/pages/console/ConsoleLayout";
@@ -28,16 +29,14 @@ function RequireAuth({ children }: { children: ReactNode }) {
 }
 
 function HomeRedirect() {
-  const { user, isLoading, adminClubs } = useAuth();
+  const { user, isLoading, adminClubs, isSuperadmin } = useAuth();
   if (isLoading) return <FullPageLoader />;
   if (!user) return <Navigate to="/login" replace />;
   const firstAdmin = adminClubs[0];
-  return (
-    <Navigate
-      to={firstAdmin ? `/c/${firstAdmin.club.slug}/sessions` : "/onboarding"}
-      replace
-    />
-  );
+  if (firstAdmin) {
+    return <Navigate to={`/c/${firstAdmin.club.slug}/sessions`} replace />;
+  }
+  return <Navigate to={isSuperadmin ? "/superadmin" : "/onboarding"} replace />;
 }
 
 export default function App() {
@@ -52,6 +51,15 @@ export default function App() {
         element={
           <RequireAuth>
             <OnboardingPage />
+          </RequireAuth>
+        }
+      />
+
+      <Route
+        path="/superadmin"
+        element={
+          <RequireAuth>
+            <GlobalAdminPage />
           </RequireAuth>
         }
       />

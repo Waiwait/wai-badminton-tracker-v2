@@ -1,6 +1,15 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, Building2, Clock, LogOut, Plus, UserPlus } from "lucide-react";
+import {
+  ArrowRight,
+  Building2,
+  Clock,
+  Lock,
+  LogOut,
+  Plus,
+  Shield,
+  UserPlus,
+} from "lucide-react";
 
 import { createClub, requestJoinClub } from "@/api/accounts";
 import { ApiError } from "@/api/client";
@@ -21,7 +30,7 @@ function toSlug(raw: string): string {
 }
 
 export function OnboardingPage() {
-  const { user, refreshUser, logout } = useAuth();
+  const { user, isSuperadmin, canCreateClubs, refreshUser, logout } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
 
@@ -88,6 +97,15 @@ export function OnboardingPage() {
           </div>
 
           <div className="flex items-center gap-1.5">
+            {isSuperadmin && (
+              <Link to="/superadmin">
+                <Button variant="secondary" size="sm">
+                  <Shield className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                  <span className="hidden sm:inline">Global Admin</span>
+                  <span className="sm:hidden">Admin</span>
+                </Button>
+              </Link>
+            )}
             <ThemeToggle />
             <Button
               variant="ghost"
@@ -110,7 +128,9 @@ export function OnboardingPage() {
             Your clubs
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Open an existing club console, create a new club, or request to join one.
+            {canCreateClubs
+              ? "Open an existing club console, create a new club, or request to join one."
+              : "Open an existing club console or request to join a club."}
           </p>
         </div>
 
@@ -167,60 +187,85 @@ export function OnboardingPage() {
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs space-y-5">
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
-                <Building2 className="h-5 w-5" />
+          <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs space-y-5 flex flex-col justify-between">
+            {canCreateClubs ? (
+              <>
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
+                    <Building2 className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-0.5">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                      Create a new club
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Become the club owner and start running automated court sessions right away.
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleCreateClub} className="space-y-4">
+                  <Input
+                    label="Club name"
+                    name="club_name"
+                    placeholder="e.g. London Smash"
+                    value={clubName}
+                    onChange={(e) => setClubName(e.target.value)}
+                    required
+                  />
+
+                  <Input
+                    label="Club code (URL slug)"
+                    name="club_slug"
+                    placeholder={effectiveSlug || "london-smash"}
+                    value={customSlug}
+                    onChange={(e) => setCustomSlug(e.target.value)}
+                    hint={
+                      effectiveSlug
+                        ? `Members can request to join using code: ${effectiveSlug}`
+                        : "Auto-generated from your club name."
+                    }
+                  />
+
+                  <Input
+                    label="Default max courts"
+                    name="max_courts"
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={maxCourts}
+                    onChange={(e) => setMaxCourts(e.target.value)}
+                    required
+                  />
+
+                  <Button type="submit" loading={creating} className="w-full">
+                    <Plus className="h-4 w-4" />
+                    Create club
+                  </Button>
+                </form>
+              </>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                      Club creation is restricted
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Only approved club creators can start a new club. Ask a superadmin to grant
+                      your account club creator permissions, or join an existing club using a club
+                      code.
+                    </p>
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 p-3.5 text-xs text-slate-500 dark:text-slate-400">
+                  Signed in as <span className="font-medium text-slate-700 dark:text-slate-300">{user?.email}</span>. Share this email with a superadmin to request club creator access.
+                </div>
               </div>
-              <div className="space-y-0.5">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Create a new club
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Become the club owner and start running automated court sessions right away.
-                </p>
-              </div>
-            </div>
-
-            <form onSubmit={handleCreateClub} className="space-y-4">
-              <Input
-                label="Club name"
-                name="club_name"
-                placeholder="e.g. London Smash"
-                value={clubName}
-                onChange={(e) => setClubName(e.target.value)}
-                required
-              />
-
-              <Input
-                label="Club code (URL slug)"
-                name="club_slug"
-                placeholder={effectiveSlug || "london-smash"}
-                value={customSlug}
-                onChange={(e) => setCustomSlug(e.target.value)}
-                hint={
-                  effectiveSlug
-                    ? `Members can request to join using code: ${effectiveSlug}`
-                    : "Auto-generated from your club name."
-                }
-              />
-
-              <Input
-                label="Default max courts"
-                name="max_courts"
-                type="number"
-                min={1}
-                max={50}
-                value={maxCourts}
-                onChange={(e) => setMaxCourts(e.target.value)}
-                required
-              />
-
-              <Button type="submit" loading={creating} className="w-full">
-                <Plus className="h-4 w-4" />
-                Create club
-              </Button>
-            </form>
+            )}
           </section>
 
           <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs flex flex-col justify-between space-y-5">

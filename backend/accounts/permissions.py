@@ -19,6 +19,27 @@ def is_club_admin(user, club: Club) -> bool:
     return membership is not None and membership.is_club_admin
 
 
+def can_create_club(user) -> bool:
+    if not getattr(user, "is_authenticated", False):
+        return False
+    return bool(user.is_superuser or user.can_create_clubs)
+
+
+def require_club_creator(account: Account) -> Account:
+    if not can_create_club(account):
+        raise HttpError(
+            403,
+            "Club creator permissions required. Ask a superadmin to grant you access.",
+        )
+    return account
+
+
+def require_superadmin(account: Account) -> Account:
+    if not getattr(account, "is_authenticated", False) or not account.is_superuser:
+        raise HttpError(403, "Superadmin permissions required.")
+    return account
+
+
 def require_club_admin(account: Account, slug: str) -> tuple[Club, ClubMembership]:
     club = get_object_or_404(Club, slug=slug)
     membership = get_club_membership(account, club)

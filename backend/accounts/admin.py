@@ -7,8 +7,16 @@ from .models import Account, Club, ClubMembership
 @admin.register(Account)
 class AccountAdmin(UserAdmin):
     model = Account
-    list_display = ("email", "display_name", "email_verified", "is_staff", "is_active")
-    list_filter = ("email_verified", "is_staff", "is_active")
+    list_display = (
+        "email",
+        "display_name",
+        "email_verified",
+        "can_create_clubs",
+        "is_staff",
+        "is_superuser",
+        "is_active",
+    )
+    list_filter = ("email_verified", "can_create_clubs", "is_staff", "is_superuser", "is_active")
     search_fields = ("email", "display_name")
     ordering = ("email",)
 
@@ -17,7 +25,16 @@ class AccountAdmin(UserAdmin):
         ("Profile", {"fields": ("display_name", "email_verified")}),
         (
             "Permissions",
-            {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")},
+            {
+                "fields": (
+                    "is_active",
+                    "can_create_clubs",
+                    "is_staff",
+                    "is_superuser",
+                    "groups",
+                    "user_permissions",
+                )
+            },
         ),
         ("Important dates", {"fields": ("last_login", "date_joined")}),
     )
@@ -26,7 +43,14 @@ class AccountAdmin(UserAdmin):
             None,
             {
                 "classes": ("wide",),
-                "fields": ("email", "display_name", "password1", "password2", "is_staff"),
+                "fields": (
+                    "email",
+                    "display_name",
+                    "password1",
+                    "password2",
+                    "can_create_clubs",
+                    "is_staff",
+                ),
             },
         ),
     )
