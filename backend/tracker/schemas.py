@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -87,28 +87,49 @@ class PlayerBulkImportOut(Schema):
 # ---- Sessions ----
 
 
+class SessionSignedUpPlayerOut(Schema):
+    player_id: int
+    name: str
+    gender: Literal["M", "F"]
+
+
 class SessionOut(Schema):
     id: int
     uuid: UUID
     club_slug: str
     club_name: str
     date: date
+    start_time: time | None = None
     venue: str
     active: bool
+    status: Literal["live", "upcoming", "past"]
+    signup_open: bool = True
+    max_players: int | None = None
     max_courts: int
+    player_count: int = 0
+    is_signed_up: bool = False
+    signed_up_players: list[SessionSignedUpPlayerOut] = []
 
 
 class SessionCreateIn(Schema):
     venue: str = "Main Hall"
     session_date: date | None = None
+    start_time: time | None = None
     active: bool = True
+    signup_open: bool = True
+    max_players: int | None = None
     initial_courts: int = 0
 
 
 class SessionUpdateIn(Schema):
     venue: str | None = None
     session_date: date | None = None
+    start_time: time | None = None
+    clear_start_time: bool = False
     active: bool | None = None
+    signup_open: bool | None = None
+    max_players: int | None = None
+    clear_max_players: bool = False
 
 
 # ---- Live Session State ----
@@ -185,6 +206,8 @@ class MatchHistoryItemOut(Schema):
 class SessionStateOut(Schema):
     session: SessionOut
     is_admin: bool
+    is_club_member: bool = False
+    has_linked_player: bool = False
     courts: list[CourtOut]
     upcoming_matches: list[UpcomingMatchOut]
     waiting_players: list[SessionPlayerOut]

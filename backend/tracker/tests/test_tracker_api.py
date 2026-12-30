@@ -445,3 +445,320 @@ def test_bulk_import_players_skip_update_validation_and_isolation(client):
     )
     assert forbidden.status_code == 403
 
+
+@pytest.mark.django_db
+def test_session_upcoming_past_filtering_and_member_visibility(client):
+    from datetime import timedelta
+
+    from tracker.services import get_club_today
+
+    club, owner = _setup_club_with_owner("smash", "owner@smash.com")
+    _, other_owner = _setup_club_with_owner("other", "other@other.com")
+
+    approved_member = Account.objects.create_user(
+        email="member@smash.com", password="StrongPassword123!"
+    )
+    ClubMembership.objects.create(
+        club=club,
+        account=approved_member,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    pending_member = Account.objects.create_user(
+        email="pending@smash.com", password="StrongPassword123!"
+    )
+    ClubMembership.objects.create(
+        club=club,
+        account=pending_member,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.PENDING,
+    )
+
+    today = get_club_today(club)
+    client.force_login(owner)
+
+    # Past session from yesterday
+    yesterday_resp = post_json(
+        client,
+        "/api/tracker/clubs/smash/sessions",
+        {
+            "venue": "Yesterday Hall",
+            "session_date": (today - timedelta(days=1)).isoformat(),
+            "active": False,
+        },
+    )
+    assert yesterday_resp.status_code == 201
+    assert yesterday_resp.json()["status"] == "past"
+
+    # Session from today that started and then ended -> past
+    ended_today_resp = post_json(
+        client,
+        "/api/tracker/clubs/smash/sessions",
+        {
+            "venue": "Morning Ended",
+            "session_date": today.isoformat(),
+            "active": True,
+        },
+    )
+    assert ended_today_resp.status_code == 201
+    ended_today_uuid = ended_today_resp.json()["uuid"]
+    end_patch = patch_json(
+        client,
+        f"/api/tracker/clubs/smash/sessions/{ended_today_uuid}",
+        {"active": False},
+    )
+    assert end_patch.status_code == 200
+    assert end_patch.json()["status"] == "past"
+
+    # Current live session
+    live_resp = post_json(
+        client,
+        "/api/tracker/clubs/smash/sessions",
+        {
+            "venue": "Live Hall",
+            "session_date": today.isoformat(),
+            "active": True,
+            "initial_courts": 2,
+        },
+    )
+    assert live_resp.status_code == 201
+    assert live_resp.json()["status"] == "live"
+
+    # Two future scheduled sessions (create further one first to verify ordering)
+    next_friday_resp = post_json(
+        client,
+        "/api/tracker/clubs/smash/sessions",
+        {
+            "venue": "Next Friday Hall",
+            "session_date": (today + timedelta(days=9)).isoformat(),
+            "start_time": "19:30:00",
+            "active": False,
+            "max_players": 16,
+            "initial_courts": 3,
+        },
+    )
+    assert next_friday_resp.status_code == 201
+    assert next_friday_resp.json()["status"] == "upcoming"
+    assert next_friday_resp.json()["start_time"] == "19:30:00"
+    assert next_friday_resp.json()["max_players"] == 16
+
+    this_friday_resp = post_json(
+        client,
+        "/api/tracker/clubs/smash/sessions",
+        {
+            "venue": "This Friday Hall",
+            "session_date": (today + timedelta(days=2)).isoformat(),
+            "start_time": "19:00:00",
+            "active": False,
+            "initial_courts": 2,
+        },
+    )
+    assert this_friday_resp.status_code == 201
+    assert this_friday_resp.json()["status"] == "upcoming"
+
+    # Approved regular member can list sessions and filter upcoming vs past
+    client.force_login(approved_member)
+    upcoming = client.get("/api/tracker/clubs/smash/sessions?scope=upcoming")
+    assert upcoming.status_code == 200
+    assert [s["venue"] for s in upcoming.json()] == [
+        "Live Hall",
+        "This Friday Hall",
+        "Next Friday Hall",
+    ]
+    assert [s["status"] for s in upcoming.json()] == ["live", "upcoming", "upcoming"]
+
+    past = client.get("/api/tracker/clubs/smash/sessions?scope=past")
+    assert past.status_code == 200
+    assert [s["venue"] for s in past.json()] == ["Morning Ended", "Yesterday Hall"]
+    assert [s["status"] for s in past.json()] == ["past", "past"]
+
+    all_sessions = client.get("/api/tracker/clubs/smash/sessions?scope=all")
+    assert all_sessions.status_code == 200
+    assert len(all_sessions.json()) == 5
+
+    # Regular member cannot create or edit sessions
+    assert (
+        post_json(client, "/api/tracker/clubs/smash/sessions", {"venue": "Hacked"}).status_code
+        == 403
+    )
+
+    # Pending member and other-club member cannot list sessions
+    client.force_login(pending_member)
+    assert client.get("/api/tracker/clubs/smash/sessions?scope=upcoming").status_code == 403
+
+    client.force_login(other_owner)
+    assert client.get("/api/tracker/clubs/smash/sessions?scope=upcoming").status_code == 403
+
+
+@pytest.mark.django_db
+def test_member_session_signup_puts_player_on_roster_capacity_and_cancel(client):
+    from datetime import timedelta
+
+    from tracker.services import get_club_today
+
+    club, owner = _setup_club_with_owner("smash", "owner@smash.com")
+    today = get_club_today(club)
+
+    alice_account = Account.objects.create_user(
+        email="alice@smash.com", password="StrongPassword123!"
+    )
+    bob_account = Account.objects.create_user(email="bob@smash.com", password="StrongPassword123!")
+    cara_account = Account.objects.create_user(
+        email="cara@smash.com", password="StrongPassword123!"
+    )
+    unlinked_account = Account.objects.create_user(
+        email="unlinked@smash.com", password="StrongPassword123!"
+    )
+    for acc in (alice_account, bob_account, cara_account, unlinked_account):
+        ClubMembership.objects.create(
+            club=club,
+            account=acc,
+            role=ClubMembership.Role.MEMBER,
+            status=ClubMembership.Status.APPROVED,
+        )
+
+    alice = Player.objects.create(
+        club=club, account=alice_account, verified=True, name="Alice", gender="F"
+    )
+    bob = Player.objects.create(
+        club=club, account=bob_account, verified=True, name="Bob", gender="M"
+    )
+    Player.objects.create(club=club, account=cara_account, verified=True, name="Cara", gender="F")
+
+    # Owner schedules Friday session with capacity 2
+    client.force_login(owner)
+    create_resp = post_json(
+        client,
+        "/api/tracker/clubs/smash/sessions",
+        {
+            "venue": "Friday Court",
+            "session_date": (today + timedelta(days=2)).isoformat(),
+            "start_time": "19:00:00",
+            "active": False,
+            "signup_open": True,
+            "max_players": 2,
+            "initial_courts": 1,
+        },
+    )
+    assert create_resp.status_code == 201
+    session_uuid = create_resp.json()["uuid"]
+
+    # Unlinked approved member gets a clear 400 error
+    client.force_login(unlinked_account)
+    unlinked_resp = client.post(f"/api/tracker/sessions/{session_uuid}/signup")
+    assert unlinked_resp.status_code == 400
+
+    # Alice signs up -> automatically placed on session roster (PlayerSession) & live waiting list
+    client.force_login(alice_account)
+    signup_alice = client.post(f"/api/tracker/sessions/{session_uuid}/signup")
+    assert signup_alice.status_code == 201
+    body = signup_alice.json()
+    assert body["is_signed_up"] is True
+    assert body["player_count"] == 1
+    assert [p["name"] for p in body["signed_up_players"]] == ["Alice"]
+
+    assert PlayerSession.objects.filter(session__uuid=session_uuid, player=alice).exists()
+
+    # Live session state immediately shows Alice in waiting_players and exposes member state
+    state_alice = client.get(f"/api/tracker/sessions/{session_uuid}/state").json()
+    assert state_alice["is_club_member"] is True
+    assert state_alice["has_linked_player"] is True
+    assert state_alice["session"]["is_signed_up"] is True
+    assert [p["name"] for p in state_alice["waiting_players"]] == ["Alice"]
+
+    # Duplicate signup returns 409
+    assert client.post(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 409
+
+    # Bob signs up -> reaches capacity (2/2)
+    client.force_login(bob_account)
+    assert client.post(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 201
+
+    # Cara hits capacity limit (409)
+    client.force_login(cara_account)
+    full_resp = client.post(f"/api/tracker/sessions/{session_uuid}/signup")
+    assert full_resp.status_code == 409
+
+    # Alice cancels her sign-up -> removed from roster, freeing a spot for Cara
+    client.force_login(alice_account)
+    cancel_resp = client.delete(f"/api/tracker/sessions/{session_uuid}/signup")
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.json()["is_signed_up"] is False
+    assert cancel_resp.json()["player_count"] == 1
+    assert not PlayerSession.objects.filter(session__uuid=session_uuid, player=alice).exists()
+
+    client.force_login(cara_account)
+    assert client.post(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 201
+
+    # Admin closes sign-ups -> members cannot sign up or cancel
+    client.force_login(owner)
+    closed = patch_json(
+        client,
+        f"/api/tracker/clubs/smash/sessions/{session_uuid}",
+        {"signup_open": False, "clear_max_players": True, "clear_start_time": True},
+    )
+    assert closed.status_code == 200
+    assert closed.json()["signup_open"] is False
+    assert closed.json()["max_players"] is None
+    assert closed.json()["start_time"] is None
+
+    client.force_login(alice_account)
+    assert client.post(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 400
+    client.force_login(cara_account)
+    assert client.delete(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 400
+
+    # Admin can still remove an unplayed player (Bob), whereas regular member gets 403
+    assert client.delete(f"/api/tracker/sessions/{session_uuid}/players/{bob.id}").status_code == 403
+    client.force_login(owner)
+    assert client.delete(f"/api/tracker/sessions/{session_uuid}/players/{bob.id}").status_code == 200
+    assert not PlayerSession.objects.filter(session__uuid=session_uuid, player=bob).exists()
+
+    # Once a player has played a match or is in an active match, neither member nor admin can delete them
+    p3 = Player.objects.create(club=club, name="Dan", gender="M")
+    p4 = Player.objects.create(club=club, name="Eve", gender="F")
+    patch_json(
+        client,
+        f"/api/tracker/clubs/smash/sessions/{session_uuid}",
+        {"active": True, "signup_open": True},
+    )
+    post_json(
+        client,
+        f"/api/tracker/sessions/{session_uuid}/players",
+        {"player_ids": [alice.id, bob.id, p3.id, p4.id]},
+    )
+    client.post(f"/api/tracker/sessions/{session_uuid}/queue/0/generate")
+    state = client.get(f"/api/tracker/sessions/{session_uuid}/state").json()
+    court_id = state["courts"][0]["id"]
+    queued_ids = [
+        p["id"]
+        for p in (
+            *state["upcoming_matches"][0]["team1"],
+            *state["upcoming_matches"][0]["team2"],
+        )
+    ]
+    # Queued player cannot be removed by admin
+    assert (
+        client.delete(f"/api/tracker/sessions/{session_uuid}/players/{queued_ids[0]}").status_code
+        == 409
+    )
+
+    # Start match -> active match player cannot be removed
+    post_json(client, f"/api/tracker/sessions/{session_uuid}/courts/{court_id}/start-match", {})
+    assert (
+        client.delete(f"/api/tracker/sessions/{session_uuid}/players/{queued_ids[0]}").status_code
+        == 409
+    )
+
+    # End session -> past session rejects new sign-ups
+    patch_json(client, f"/api/tracker/clubs/smash/sessions/{session_uuid}", {"active": False})
+    p5_acc = Account.objects.create_user(email="late@smash.com", password="StrongPassword123!")
+    ClubMembership.objects.create(
+        club=club,
+        account=p5_acc,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    Player.objects.create(club=club, account=p5_acc, verified=True, name="Late", gender="M")
+    client.force_login(p5_acc)
+    assert client.post(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 400
+
+

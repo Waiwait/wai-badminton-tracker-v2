@@ -71,8 +71,16 @@ class Session(models.Model):
     )
     uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     date = models.DateField(default=timezone.localdate)
+    start_time = models.TimeField(null=True, blank=True)
     venue = models.CharField(max_length=100, blank=True, default="Main Hall")
     active = models.BooleanField(default=True)
+    signup_open = models.BooleanField(default=True)
+    max_players = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(500)],
+    )
+    ended_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -87,11 +95,21 @@ class Session(models.Model):
 
     def save(self, *args, **kwargs):
         with transaction.atomic():
+            update_fields = kwargs.get("update_fields")
             if self.active:
+                self.ended_at = None
+                if update_fields is not None and "ended_at" not in update_fields:
+                    kwargs["update_fields"] = [*update_fields, "ended_at"]
                 Session.objects.filter(
                     club_id=self.club_id,
                     active=True,
-                ).exclude(pk=self.pk).update(active=False)
+                ).exclude(pk=self.pk).update(active=False, ended_at=timezone.now())
+            elif self.pk is not None:
+                was_active = Session.objects.filter(pk=self.pk, active=True).exists()
+                if was_active and self.ended_at is None:
+                    self.ended_at = timezone.now()
+                    if update_fields is not None and "ended_at" not in update_fields:
+                        kwargs["update_fields"] = [*update_fields, "ended_at"]
             super().save(*args, **kwargs)
 
     def __str__(self) -> str:
