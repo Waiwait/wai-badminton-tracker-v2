@@ -22,7 +22,16 @@ import { BrandMark } from "@/pages/auth/AuthPage";
 
 export function ConsoleLayout() {
   const { slug = "" } = useParams<{ slug: string }>();
-  const { user, isSuperadmin, canCreateClubs, adminClubs, isAdminOf, logout } = useAuth();
+  const {
+    user,
+    isSuperadmin,
+    canCreateClubs,
+    approvedClubs,
+    isAdminOf,
+    isMemberOf,
+    getMembership,
+    logout,
+  } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
 
@@ -35,25 +44,26 @@ export function ConsoleLayout() {
     }
   }
 
-  const currentMembership = adminClubs.find((m) => m.club.slug === slug);
-  const authorized = isAdminOf(slug);
+  const currentMembership = getMembership(slug);
+  const isMember = isMemberOf(slug);
+  const isAdmin = isAdminOf(slug);
 
   const { data: pendingMemberships = [] } = useQuery({
     queryKey: ["club", slug, "memberships", "pending"],
     queryFn: () => listClubMemberships(slug, "pending"),
-    enabled: authorized,
+    enabled: isAdmin,
     refetchInterval: 30_000,
   });
 
-  if (!authorized || !currentMembership) {
+  if (!isMember || !currentMembership) {
     return (
       <main className="min-h-screen flex items-center justify-center p-6 bg-canvas">
         <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 text-center space-y-4 shadow-xs">
           <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            Club admin access required
+            Club membership required
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            You do not have admin permissions for <span className="font-mono">{slug}</span>.
+            You do not have an approved membership for <span className="font-mono">{slug}</span>.
           </p>
           <Link to="/onboarding" className="block">
             <Button className="w-full">Back to your clubs</Button>
@@ -63,17 +73,19 @@ export function ConsoleLayout() {
     );
   }
 
-  const navItems = [
-    { to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 },
-    {
-      to: `/c/${slug}/roster`,
-      label: "Roster",
-      icon: Users,
-      badge: pendingMemberships.length,
-    },
-    { to: `/c/${slug}/payments`, label: "Payments", icon: CreditCard, badge: 0 },
-    { to: `/c/${slug}/settings`, label: "Settings", icon: Settings, badge: 0 },
-  ];
+  const navItems = isAdmin
+    ? [
+        { to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 },
+        {
+          to: `/c/${slug}/roster`,
+          label: "Roster",
+          icon: Users,
+          badge: pendingMemberships.length,
+        },
+        { to: `/c/${slug}/payments`, label: "Payments", icon: CreditCard, badge: 0 },
+        { to: `/c/${slug}/settings`, label: "Settings", icon: Settings, badge: 0 },
+      ]
+    : [{ to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 }];
 
   return (
     <div className="min-h-screen bg-canvas flex flex-col md:flex-row">
@@ -86,11 +98,17 @@ export function ConsoleLayout() {
               <div className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                 {currentMembership.club.name}
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">Club Console</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {isAdmin
+                  ? "Club Console"
+                  : currentMembership.linked_player
+                    ? `Member · ${currentMembership.linked_player.name}`
+                    : "Club Member"}
+              </div>
             </div>
           </div>
 
-          {adminClubs.length > 1 && (
+          {approvedClubs.length > 1 && (
             <div className="relative">
               <select
                 aria-label="Switch club"
@@ -98,7 +116,7 @@ export function ConsoleLayout() {
                 onChange={(e) => navigate(`/c/${e.target.value}/sessions`)}
                 className="w-full appearance-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/90 px-3 py-1.5 pr-8 text-xs font-medium text-slate-700 dark:text-slate-200 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none cursor-pointer"
               >
-                {adminClubs.map((m) => (
+                {approvedClubs.map((m) => (
                   <option key={m.club.slug} value={m.club.slug}>
                     {m.club.name}
                   </option>
@@ -215,42 +233,44 @@ export function ConsoleLayout() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 md:pl-64 pb-20 md:pb-8">
+      <main className={cn("flex-1 md:pl-64 md:pb-8", navItems.length > 1 ? "pb-20" : "pb-8")}>
         <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
           <Outlet />
         </div>
       </main>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav
-        aria-label="Mobile club navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-4 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-surface/95 backdrop-blur"
-      >
-        {navItems.map(({ to, label, icon: Icon, badge }) => (
-          <NavLink
-            key={to}
-            to={to}
-            className={({ isActive }) =>
-              cn(
-                "relative flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition-colors",
-                isActive
-                  ? "text-brand-700 dark:text-brand-400"
-                  : "text-slate-500 dark:text-slate-400"
-              )
-            }
-          >
-            <span className="relative">
-              <Icon className="h-5 w-5" />
-              {badge > 0 && (
-                <span className="absolute -top-1 -right-2 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white">
-                  {badge}
-                </span>
-              )}
-            </span>
-            <span>{label}</span>
-          </NavLink>
-        ))}
-      </nav>
+      {navItems.length > 1 && (
+        <nav
+          aria-label="Mobile club navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-4 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-surface/95 backdrop-blur"
+        >
+          {navItems.map(({ to, label, icon: Icon, badge }) => (
+            <NavLink
+              key={to}
+              to={to}
+              className={({ isActive }) =>
+                cn(
+                  "relative flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition-colors",
+                  isActive
+                    ? "text-brand-700 dark:text-brand-400"
+                    : "text-slate-500 dark:text-slate-400"
+                )
+              }
+            >
+              <span className="relative">
+                <Icon className="h-5 w-5" />
+                {badge > 0 && (
+                  <span className="absolute -top-1 -right-2 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white">
+                    {badge}
+                  </span>
+                )}
+              </span>
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </nav>
+      )}
     </div>
   );
 }

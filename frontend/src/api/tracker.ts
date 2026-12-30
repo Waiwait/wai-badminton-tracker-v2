@@ -16,6 +16,7 @@ import type {
   SessionInfo,
   SessionPair,
   SessionPlayer,
+  SessionScope,
   SessionState,
   SessionSummary,
   SwitchPlayersResult,
@@ -110,8 +111,14 @@ export function removeInactiveClubPlayers(
   );
 }
 
-export function listClubSessions(slug: string): Promise<SessionInfo[]> {
-  return apiFetch<SessionInfo[]>(`/api/tracker/clubs/${encodeURIComponent(slug)}/sessions`);
+export function listClubSessions(
+  slug: string,
+  scope: SessionScope = "all"
+): Promise<SessionInfo[]> {
+  const qs = scope ? `?scope=${encodeURIComponent(scope)}` : "";
+  return apiFetch<SessionInfo[]>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/sessions${qs}`
+  );
 }
 
 export function createClubSession(
@@ -119,7 +126,10 @@ export function createClubSession(
   payload: {
     venue: string;
     session_date?: string;
+    start_time?: string | null;
     active?: boolean;
+    signup_open?: boolean;
+    max_players?: number | null;
     initial_courts?: number;
     save_venue?: boolean;
   }
@@ -130,7 +140,17 @@ export function createClubSession(
 export function updateClubSession(
   slug: string,
   sessionUuid: string,
-  payload: { venue?: string; session_date?: string; active?: boolean; save_venue?: boolean }
+  payload: {
+    venue?: string;
+    session_date?: string;
+    start_time?: string | null;
+    clear_start_time?: boolean;
+    active?: boolean;
+    signup_open?: boolean;
+    max_players?: number | null;
+    clear_max_players?: boolean;
+    save_venue?: boolean;
+  }
 ): Promise<SessionInfo> {
   return apiPatch<SessionInfo>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/sessions/${sessionUuid}`,
@@ -145,6 +165,14 @@ export function deleteClubSession(
   return apiDelete<{ status: string }>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/sessions/${sessionUuid}`
   );
+}
+
+export function signUpForSession(uuid: string): Promise<SessionInfo> {
+  return apiPost<SessionInfo>(`/api/tracker/sessions/${uuid}/signup`);
+}
+
+export function cancelSessionSignup(uuid: string): Promise<SessionInfo> {
+  return apiDelete<SessionInfo>(`/api/tracker/sessions/${uuid}/signup`);
 }
 
 export function getClubPayments(
@@ -184,6 +212,13 @@ export function addPlayersToSession(uuid: string, playerIds: number[]): Promise<
   return apiPost<SessionPlayer[]>(`/api/tracker/sessions/${uuid}/players`, {
     player_ids: playerIds,
   });
+}
+
+export function removePlayerFromSession(
+  uuid: string,
+  playerId: number
+): Promise<{ status: string }> {
+  return apiDelete<{ status: string }>(`/api/tracker/sessions/${uuid}/players/${playerId}`);
 }
 
 export function setPlayerPause(

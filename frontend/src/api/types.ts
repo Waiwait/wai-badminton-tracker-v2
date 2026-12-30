@@ -160,17 +160,32 @@ export interface RemoveInactivePlayersResult {
   removed_player_names: string[];
 }
 
+export type SessionStatus = "live" | "upcoming" | "past";
+export type SessionScope = "all" | "upcoming" | "past";
+
+export interface SessionSignedUpPlayer {
+  player_id: number;
+  name: string;
+  gender: Gender;
+}
+
 export interface SessionInfo {
   id: number;
   uuid: string;
   club_slug: string;
   club_name: string;
   date: string;
+  start_time?: string | null;
   venue: string;
   active: boolean;
+  status?: SessionStatus;
+  signup_open?: boolean;
+  max_players?: number | null;
   max_courts: number;
   player_count?: number;
   match_count?: number;
+  is_signed_up?: boolean;
+  signed_up_players?: SessionSignedUpPlayer[];
 }
 
 export interface PaymentSessionHeader {
@@ -274,6 +289,8 @@ export interface MatchHistoryItem {
 export interface SessionState {
   session: SessionInfo;
   is_admin: boolean;
+  is_club_member?: boolean;
+  has_linked_player?: boolean;
   courts: Court[];
   upcoming_matches: UpcomingMatch[];
   waiting_players: SessionPlayer[];
