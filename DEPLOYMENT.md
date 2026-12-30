@@ -39,10 +39,31 @@ DJANGO_DEBUG=False
 DJANGO_SECRET_KEY=...                       # Generate a 50+ char random secret (see below)
 PORT=10000
 
+# Passwordless Email Login (Option A: Resend HTTP API — easiest on Render)
+RESEND_API_KEY=re_...
+DEFAULT_FROM_EMAIL=Wai Badminton Tracker <login@yourdomain.com>
+
+# Passwordless Email Login (Option B: SMTP, instead of RESEND_API_KEY)
+# EMAIL_HOST=smtp.example.com
+# EMAIL_PORT=587
+# EMAIL_HOST_USER=...
+# EMAIL_HOST_PASSWORD=...
+# EMAIL_USE_TLS=True
+
+# Google Sign-In (OAuth 2.0 Web Client — optional if using email only, or enable both)
+GOOGLE_CLIENT_ID=...apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=GOCSPX-...
+
 # Optional — only needed if you want to access internal Django Admin (/admin/)
 DJANGO_SUPERUSER_EMAIL=you@example.com
 DJANGO_SUPERUSER_PASSWORD=use-a-strong-password
 ```
+
+> **Google OAuth Setup:** In [Google Cloud Console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials), create an **OAuth 2.0 Client ID** (Application type: **Web application**) and add this **Authorized redirect URI**:
+> ```text
+> https://<your-service>.onrender.com/api/accounts/google/callback
+> ```
+> (Or your custom domain if you attach one.)
 
 > **Generate a strong `DJANGO_SECRET_KEY` locally:**
 > ```bash
@@ -67,7 +88,7 @@ DJANGO_SUPERUSER_PASSWORD=use-a-strong-password
 
 Once the deploy shows **Live**, open `https://<your-service>.onrender.com`:
 
-1. **Create an account** at `/signup` (regular club owners sign up directly in the app — no Django Admin required).
+1. **Sign in** at `/login` using **Continue with Google** or **passwordless email** (magic link + 6-digit code — accounts are created automatically on first sign-in, with no passwords).
 2. **Create your club** on the `/onboarding` screen (sets your club name, join code/slug, and max courts).
 3. **Add players** in **Roster**, tune weights in **Settings**, and click **Start session** in **Sessions** to launch the **Live Board** (`/s/<uuid>`).
 4. **Share the Live Board link** (`/s/<uuid>`) with players — anyone with the link can view live courts, timers, and the queue read-only without logging in.

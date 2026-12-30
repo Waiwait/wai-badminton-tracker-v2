@@ -1,9 +1,11 @@
+import hmac
+import secrets
 from typing import Literal
+from urllib.parse import urlencode
 
-from django.contrib.auth import authenticate, login, logout
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError as DjangoValidationError
+from django.contrib.auth import login, logout
 from django.db import IntegrityError, transaction
+from django.http import HttpResponseRedirect
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
@@ -13,24 +15,54 @@ from ninja.security import django_auth
 
 from tracker.models import Player
 
+from .auth_services import (
+    AuthServiceError,
+    build_google_authorize_url,
+    exchange_google_code,
+    extract_google_identity,
+    generate_pkce_pair,
+    get_app_base_url,
+    get_google_redirect_uri,
+    get_or_create_google_account,
+    is_email_login_enabled,
+    is_google_oauth_enabled,
+    request_email_login,
+    sanitize_next_path,
+    verify_email_code,
+    verify_magic_link,
+)
 from .models import Account, Club, ClubMembership
 from .permissions import require_club_admin
 
 router = Router()
+GOOGLE_OAUTH_SESSION_KEY = "google_oauth_state"
 
 
 # ---- Schemas ----
 
 
-class SignupIn(Schema):
-    email: str
-    password: str
-    display_name: str = ""
+class AuthConfigOut(Schema):
+    google_enabled: bool
+    email_enabled: bool
 
 
-class LoginIn(Schema):
+class EmailLoginRequestIn(Schema):
     email: str
-    password: str
+
+
+class EmailLoginRequestOut(Schema):
+    status: str
+    expires_in_seconds: int
+
+
+class EmailLoginVerifyIn(Schema):
+    token: str | None = None
+    email: str | None = None
+    code: str | None = None
+
+
+class AccountUpdateIn(Schema):
+    display_name: str
 
 
 class ClubSummaryOut(Schema):
@@ -188,7 +220,16 @@ def _link_player_to_account(club: Club, account: Account, player_id: int | None)
     return target
 
 
-# ---- Auth endpoints ----
+# ---- Auth endpoints (passwordless email + Google OAuth only) ----
+
+
+def _login_session(request, account: Account) -> None:
+    login(request, account, backend="django.contrib.auth.backends.ModelBackend")
+
+
+def _login_error_redirect(request, error_code: str) -> HttpResponseRedirect:
+    base = get_app_base_url(request)
+    return HttpResponseRedirect(f"{base}/login?{urlencode({'error': error_code})}")
 
 
 @router.get("/csrf")
@@ -196,38 +237,107 @@ def csrf_token(request):
     return {"csrfToken": get_token(request)}
 
 
-@router.post("/signup", response={201: AccountOut})
-def signup(request, payload: SignupIn):
-    email = payload.email.strip().lower()
-    if not email:
-        raise HttpError(400, "Email is required.")
-
-    if Account.objects.filter(email=email).exists():
-        raise HttpError(409, "An account with this email already exists.")
-
-    candidate = Account(email=email, display_name=payload.display_name.strip())
-    try:
-        validate_password(payload.password, user=candidate)
-    except DjangoValidationError as exc:
-        raise HttpError(400, " ".join(exc.messages)) from exc
-
-    account = Account.objects.create_user(
-        email=email,
-        password=payload.password,
-        display_name=payload.display_name.strip(),
+@router.get("/auth-config", response=AuthConfigOut)
+def auth_config(request):
+    return AuthConfigOut(
+        google_enabled=is_google_oauth_enabled(),
+        email_enabled=is_email_login_enabled(),
     )
-    login(request, account)
-    return Status(201, _serialize_account(account))
 
 
-@router.post("/login", response=AccountOut)
-def login_view(request, payload: LoginIn):
-    email = payload.email.strip().lower()
-    account = authenticate(request, username=email, password=payload.password)
-    if account is None:
-        raise HttpError(401, "Invalid email or password.")
-    login(request, account)
+@router.post("/email/request", response=EmailLoginRequestOut)
+def email_login_request(request, payload: EmailLoginRequestIn):
+    try:
+        _, expires_in = request_email_login(payload.email, get_app_base_url(request))
+    except AuthServiceError as exc:
+        raise HttpError(exc.status_code, exc.detail) from exc
+    return EmailLoginRequestOut(status="sent", expires_in_seconds=expires_in)
+
+
+@router.post("/email/verify", response=AccountOut)
+def email_login_verify(request, payload: EmailLoginVerifyIn):
+    try:
+        if payload.token:
+            account = verify_magic_link(payload.token)
+        elif payload.email and payload.code:
+            account = verify_email_code(payload.email, payload.code)
+        else:
+            raise AuthServiceError(
+                400,
+                "Provide either a magic-link token or both email and verification code.",
+                "missing_credentials",
+            )
+    except AuthServiceError as exc:
+        raise HttpError(exc.status_code, exc.detail) from exc
+
+    _login_session(request, account)
     return _serialize_account(account)
+
+
+@router.get("/google/start")
+def google_oauth_start(request, next: str | None = None):
+    if not is_google_oauth_enabled():
+        return _login_error_redirect(request, "google_not_configured")
+
+    state = secrets.token_urlsafe(32)
+    code_verifier, code_challenge = generate_pkce_pair()
+    redirect_uri = get_google_redirect_uri(request)
+    safe_next = sanitize_next_path(next)
+
+    request.session[GOOGLE_OAUTH_SESSION_KEY] = {
+        "state": state,
+        "code_verifier": code_verifier,
+        "redirect_uri": redirect_uri,
+        "next": safe_next,
+    }
+    authorize_url = build_google_authorize_url(
+        state=state,
+        code_challenge=code_challenge,
+        redirect_uri=redirect_uri,
+    )
+    return HttpResponseRedirect(authorize_url)
+
+
+@router.get("/google/callback")
+def google_oauth_callback(
+    request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
+    saved = request.session.pop(GOOGLE_OAUTH_SESSION_KEY, None)
+
+    if error:
+        code_param = "google_cancelled" if error == "access_denied" else "google_failed"
+        return _login_error_redirect(request, code_param)
+
+    if not is_google_oauth_enabled():
+        return _login_error_redirect(request, "google_not_configured")
+
+    if (
+        not isinstance(saved, dict)
+        or not code
+        or not state
+        or not isinstance(saved.get("state"), str)
+        or not hmac.compare_digest(saved["state"], state)
+    ):
+        return _login_error_redirect(request, "google_state_mismatch")
+
+    try:
+        token_response = exchange_google_code(
+            code=code,
+            code_verifier=str(saved.get("code_verifier", "")),
+            redirect_uri=str(saved.get("redirect_uri") or get_google_redirect_uri(request)),
+        )
+        identity = extract_google_identity(token_response)
+        account = get_or_create_google_account(identity)
+    except AuthServiceError as exc:
+        return _login_error_redirect(request, exc.error_code)
+
+    _login_session(request, account)
+    next_path = sanitize_next_path(saved.get("next"))
+    base = get_app_base_url(request)
+    return HttpResponseRedirect(f"{base}{next_path}")
 
 
 @router.post("/logout", auth=django_auth)
@@ -238,6 +348,16 @@ def logout_view(request):
 
 @router.get("/me", auth=django_auth, response=AccountOut)
 def me(request):
+    return _serialize_account(request.user)
+
+
+@router.patch("/me", auth=django_auth, response=AccountOut)
+def update_me(request, payload: AccountUpdateIn):
+    display_name = payload.display_name.strip()
+    if len(display_name) > 120:
+        raise HttpError(400, "Display name must be 120 characters or fewer.")
+    request.user.display_name = display_name
+    request.user.save(update_fields=["display_name"])
     return _serialize_account(request.user)
 
 

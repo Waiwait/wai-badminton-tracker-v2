@@ -1,0 +1,83 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { AlertCircle } from "lucide-react";
+
+import { verifyEmailLogin } from "@/api/accounts";
+import { ApiError } from "@/api/client";
+import { Button } from "@/components/ui/Button";
+import { useAuth } from "@/context/AuthContext";
+import { BrandMark } from "./AuthPage";
+
+export function VerifyMagicLinkPage() {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { setUser } = useAuth();
+  const token = searchParams.get("token")?.trim() ?? "";
+
+  const [error, setError] = useState<string | null>(
+    token ? null : "This sign-in link is missing a verification token."
+  );
+  const startedRef = useRef(false);
+
+  useEffect(() => {
+    if (!token || startedRef.current) return;
+    startedRef.current = true;
+
+    verifyEmailLogin({ token })
+      .then((account) => {
+        setUser(account);
+        const firstAdmin = account.memberships.find(
+          (m) => m.status === "approved" && (m.role === "owner" || m.role === "admin")
+        );
+        navigate(firstAdmin ? `/c/${firstAdmin.club.slug}/sessions` : "/onboarding", {
+          replace: true,
+        });
+      })
+      .catch((err) => {
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : "This sign-in link is invalid or has expired. Please request a new one."
+        );
+      });
+  }, [navigate, setUser, token]);
+
+  return (
+    <main className="min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-canvas">
+      <div className="w-full max-w-sm space-y-6">
+        <div className="flex justify-center">
+          <BrandMark />
+        </div>
+
+        <div className="rounded-2xl bg-white border border-slate-200/90 shadow-xs p-6 text-center space-y-4">
+          {error ? (
+            <>
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+                <AlertCircle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h1 className="text-lg font-bold text-slate-900">Sign-in link expired</h1>
+                <p className="text-sm text-slate-500">{error}</p>
+              </div>
+              <Link to="/login" className="block">
+                <Button className="w-full" size="lg">
+                  Back to sign in
+                </Button>
+              </Link>
+            </>
+          ) : (
+            <>
+              <div className="mx-auto h-7 w-7 animate-spin rounded-full border-2 border-brand-700 border-t-transparent" />
+              <div className="space-y-1">
+                <h1 className="text-lg font-bold text-slate-900">Signing you in…</h1>
+                <p className="text-sm text-slate-500">
+                  Verifying your magic link. You&apos;ll be redirected in a moment.
+                </p>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}
