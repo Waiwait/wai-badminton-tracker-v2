@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useToast } from "@/components/ui/Toast";
-import { cn } from "@/lib/utils";
+import { cn, formatSessionDate } from "@/lib/utils";
 import { PlayerChip } from "@/pages/live/PlayerChip";
 
 export function SessionSummaryPage() {
@@ -71,7 +71,7 @@ export function SessionSummaryPage() {
                 {session.club_name} · Summary
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {session.venue} · {session.date}
+                {session.venue} · {formatSessionDate(session.date)}
               </p>
             </div>
           </div>

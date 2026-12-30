@@ -62,6 +62,8 @@ def serialize_session(session: Session) -> SessionOut:
         venue=session.venue,
         active=session.active,
         max_courts=session.club.max_courts,
+        player_count=getattr(session, "player_count", 0) or 0,
+        match_count=getattr(session, "match_count", 0) or 0,
     )
 
 

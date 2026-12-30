@@ -445,3 +445,176 @@ def test_bulk_import_players_skip_update_validation_and_isolation(client):
     )
     assert forbidden.status_code == 403
 
+
+@pytest.mark.django_db
+def test_delete_session_cascades_and_enforces_permissions(client):
+    from tracker.models import Court, Match, UpcomingMatch
+
+    club_a, owner_a = _setup_club_with_owner("club-a", "a@test.com")
+    _, owner_b = _setup_club_with_owner("club-b", "b@test.com")
+
+    member_a = Account.objects.create_user(email="member@test.com", password="StrongPassword123!")
+    ClubMembership.objects.create(
+        club=club_a,
+        account=member_a,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+
+    players = [Player.objects.create(club=club_a, name=f"P{i}", mu=25) for i in range(1, 5)]
+
+    client.force_login(owner_a)
+
+    # Create a past session and an active session with players, courts, matches, and queue
+    past_uuid = post_json(
+        client,
+        "/api/tracker/clubs/club-a/sessions",
+        {"venue": "Old Gym", "session_date": "2026-12-10", "active": False},
+    ).json()["uuid"]
+
+    active_uuid = post_json(
+        client,
+        "/api/tracker/clubs/club-a/sessions",
+        {"venue": "Main Hall", "session_date": "2026-12-20", "active": True, "initial_courts": 1},
+    ).json()["uuid"]
+
+    post_json(
+        client,
+        f"/api/tracker/sessions/{active_uuid}/players",
+        {"player_ids": [p.id for p in players]},
+    )
+    client.post(f"/api/tracker/sessions/{active_uuid}/queue/0/generate")
+    court_id = client.get(f"/api/tracker/sessions/{active_uuid}/state").json()["courts"][0]["id"]
+    match_id = post_json(
+        client,
+        f"/api/tracker/sessions/{active_uuid}/courts/{court_id}/start-match",
+        {},
+    ).json()["match_id"]
+    post_json(
+        client,
+        f"/api/tracker/sessions/{active_uuid}/matches/{match_id}/finish",
+        {"team1_score": 21, "team2_score": 18},
+    )
+
+    # Session list includes accurate player_count and match_count
+    listed = client.get("/api/tracker/clubs/club-a/sessions").json()
+    by_uuid = {row["uuid"]: row for row in listed}
+    assert by_uuid[active_uuid]["player_count"] == 4
+    assert by_uuid[active_uuid]["match_count"] == 1
+    assert by_uuid[past_uuid]["player_count"] == 0
+    assert by_uuid[past_uuid]["match_count"] == 0
+
+    # Regular club member cannot delete sessions
+    client.force_login(member_a)
+    assert client.delete(f"/api/tracker/clubs/club-a/sessions/{active_uuid}").status_code == 403
+
+    # Other club admin cannot delete Club A's session (403 on club-a slug, 404 on club-b slug)
+    client.force_login(owner_b)
+    assert client.delete(f"/api/tracker/clubs/club-a/sessions/{active_uuid}").status_code == 403
+    assert client.delete(f"/api/tracker/clubs/club-b/sessions/{active_uuid}").status_code == 404
+
+    # Owner deletes active session -> cascades child rows but preserves club players
+    client.force_login(owner_a)
+    del_active = client.delete(f"/api/tracker/clubs/club-a/sessions/{active_uuid}")
+    assert del_active.status_code == 200
+    assert del_active.json() == {"status": "ok"}
+
+    assert not Session.objects.filter(uuid=active_uuid).exists()
+    assert not Court.objects.filter(session__uuid=active_uuid).exists()
+    assert not PlayerSession.objects.filter(session__uuid=active_uuid).exists()
+    assert not Match.objects.filter(id=match_id).exists()
+    assert not UpcomingMatch.objects.filter(session__uuid=active_uuid).exists()
+    assert Player.objects.filter(club=club_a).count() == 4
+
+    # Deleting an already-deleted session returns 404
+    assert client.delete(f"/api/tracker/clubs/club-a/sessions/{active_uuid}").status_code == 404
+
+    # Owner deletes past session too
+    del_past = client.delete(f"/api/tracker/clubs/club-a/sessions/{past_uuid}")
+    assert del_past.status_code == 200
+    assert Session.objects.filter(club=club_a).count() == 0
+
+
+@pytest.mark.django_db
+def test_club_venues_settings_and_save_venue_on_session_mutations(client):
+    club, owner = _setup_club_with_owner("london-smash", "owner@smash.com")
+    client.force_login(owner)
+
+    # New club defaults to ["Main Hall"]
+    initial = client.get("/api/tracker/clubs/london-smash/settings")
+    assert initial.status_code == 200
+    assert initial.json()["venues"] == ["Main Hall"]
+
+    # Update venues trims, strips blanks, and deduplicates case-insensitively while preserving order
+    updated = patch_json(
+        client,
+        "/api/tracker/clubs/london-smash/settings",
+        {
+            "venues": [
+                "  Westway Sports Centre  ",
+                "main hall",
+                "WESTWAY SPORTS CENTRE",
+                "   ",
+                "Somers Town Hall",
+            ]
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["venues"] == [
+        "Westway Sports Centre",
+        "main hall",
+        "Somers Town Hall",
+    ]
+
+    # Over-length location rejected with 400
+    too_long = patch_json(
+        client,
+        "/api/tracker/clubs/london-smash/settings",
+        {"venues": ["X" * 101]},
+    )
+    assert too_long.status_code == 400
+
+    # Creating a session with save_venue=False does not add to club.venues
+    s1 = post_json(
+        client,
+        "/api/tracker/clubs/london-smash/sessions",
+        {"venue": "One-Off Gym", "save_venue": False},
+    )
+    assert s1.status_code == 201
+    club.refresh_from_db()
+    assert "One-Off Gym" not in club.venues
+
+    # Creating a session with save_venue=True appends the new venue
+    s2 = post_json(
+        client,
+        "/api/tracker/clubs/london-smash/sessions",
+        {"venue": "  Swiss Cottage Leisure Centre  ", "save_venue": True},
+    )
+    assert s2.status_code == 201
+    assert s2.json()["venue"] == "Swiss Cottage Leisure Centre"
+    club.refresh_from_db()
+    assert club.venues[-1] == "Swiss Cottage Leisure Centre"
+
+    # Case-insensitive duplicate is NOT appended twice
+    s3 = post_json(
+        client,
+        "/api/tracker/clubs/london-smash/sessions",
+        {"venue": "swiss cottage leisure centre", "save_venue": True},
+    )
+    assert s3.status_code == 201
+    club.refresh_from_db()
+    assert len(club.venues) == 4
+
+    # Updating a session with save_venue=True also appends a brand-new venue
+    s3_uuid = s3.json()["uuid"]
+    upd_s = patch_json(
+        client,
+        f"/api/tracker/clubs/london-smash/sessions/{s3_uuid}",
+        {"venue": "Sobell Leisure Centre", "save_venue": True},
+    )
+    assert upd_s.status_code == 200
+    assert upd_s.json()["venue"] == "Sobell Leisure Centre"
+    club.refresh_from_db()
+    assert club.venues[-1] == "Sobell Leisure Centre"
+
+

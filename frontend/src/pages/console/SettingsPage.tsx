@@ -1,11 +1,20 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Save, SlidersHorizontal } from "lucide-react";
+import {
+  ArrowUp,
+  Copy,
+  MapPin,
+  Plus,
+  Save,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
 import { useParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { getClubSettings, updateClubSettings } from "@/api/tracker";
 import type { ClubSettings } from "@/api/types";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { useToast } from "@/components/ui/Toast";
@@ -103,6 +112,8 @@ export function SettingsPage() {
   });
 
   const [form, setForm] = useState<Omit<ClubSettings, "id" | "slug"> | null>(null);
+  const [newVenue, setNewVenue] = useState("");
+  const [venueError, setVenueError] = useState("");
 
   useEffect(() => {
     if (settings) {
@@ -110,6 +121,7 @@ export function SettingsPage() {
         name: settings.name,
         max_courts: settings.max_courts,
         timezone: settings.timezone,
+        venues: settings.venues ?? [],
         games_played_weight: settings.games_played_weight,
         fairness_weight: settings.fairness_weight,
         played_with_weight: settings.played_with_weight,
@@ -140,6 +152,49 @@ export function SettingsPage() {
     saveMutation.mutate();
   }
 
+  function handleAddVenue() {
+    if (!form) return;
+    const cleaned = newVenue.trim();
+    if (!cleaned) {
+      setVenueError("Enter a location name first.");
+      return;
+    }
+    if (cleaned.length > 100) {
+      setVenueError("Location name must be 100 characters or fewer.");
+      return;
+    }
+    if (form.venues.some((v) => v.toLowerCase() === cleaned.toLowerCase())) {
+      setVenueError("That location is already in your list.");
+      return;
+    }
+    if (form.venues.length >= 50) {
+      setVenueError("You can save up to 50 locations.");
+      return;
+    }
+    setForm({ ...form, venues: [...form.venues, cleaned] });
+    setNewVenue("");
+    setVenueError("");
+  }
+
+  function handleVenueKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleAddVenue();
+    }
+  }
+
+  function handleRemoveVenue(index: number) {
+    if (!form) return;
+    setForm({ ...form, venues: form.venues.filter((_, i) => i !== index) });
+  }
+
+  function handleMoveVenueToTop(index: number) {
+    if (!form || index <= 0) return;
+    const selected = form.venues[index];
+    const next = [selected, ...form.venues.filter((_, i) => i !== index)];
+    setForm({ ...form, venues: next });
+  }
+
   if (isLoading || !form) {
     return (
       <div className="p-6 text-sm text-slate-400 dark:text-slate-500">Loading settings...</div>
@@ -152,7 +207,7 @@ export function SettingsPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Club Settings</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Configure your club details and tune matchmaking weights.
+            Configure your club details, saved session locations, and matchmaking weights.
           </p>
         </div>
 
@@ -220,6 +275,100 @@ export function SettingsPage() {
             required
           />
         </div>
+      </section>
+
+      {/* Session Locations */}
+      <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-5">
+        <div className="flex items-start gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
+            <MapPin className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Session locations
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Saved venues appear in the dropdown when starting or editing a session. The first
+              location is selected by default.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="flex-1">
+            <Input
+              aria-label="Add session location"
+              name="new_venue"
+              value={newVenue}
+              onChange={(e) => {
+                setNewVenue(e.target.value);
+                if (venueError) setVenueError("");
+              }}
+              onKeyDown={handleVenueKeyDown}
+              placeholder="e.g. Westway Sports Centre"
+              maxLength={100}
+              error={venueError || undefined}
+            />
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={handleAddVenue}
+            className="sm:self-start"
+          >
+            <Plus className="h-4 w-4" />
+            Add location
+          </Button>
+        </div>
+
+        {form.venues.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-700 px-4 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+            No saved locations yet. Add your regular halls above, or add them on the fly when
+            starting a session.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 overflow-hidden">
+            {form.venues.map((loc, idx) => (
+              <div
+                key={loc}
+                className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <MapPin className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
+                  <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                    {loc}
+                  </span>
+                  {idx === 0 && <Badge tone="brand">Default</Badge>}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {idx > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleMoveVenueToTop(idx)}
+                      aria-label={`Set ${loc} as default location`}
+                      title="Set as default location"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Make default</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleRemoveVenue(idx)}
+                    aria-label={`Remove ${loc}`}
+                    className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Matchmaking Weights */}

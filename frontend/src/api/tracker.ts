@@ -83,7 +83,13 @@ export function listClubSessions(slug: string): Promise<SessionInfo[]> {
 
 export function createClubSession(
   slug: string,
-  payload: { venue: string; session_date?: string; active?: boolean; initial_courts?: number }
+  payload: {
+    venue: string;
+    session_date?: string;
+    active?: boolean;
+    initial_courts?: number;
+    save_venue?: boolean;
+  }
 ): Promise<SessionInfo> {
   return apiPost<SessionInfo>(`/api/tracker/clubs/${encodeURIComponent(slug)}/sessions`, payload);
 }
@@ -91,11 +97,20 @@ export function createClubSession(
 export function updateClubSession(
   slug: string,
   sessionUuid: string,
-  payload: { venue?: string; session_date?: string; active?: boolean }
+  payload: { venue?: string; session_date?: string; active?: boolean; save_venue?: boolean }
 ): Promise<SessionInfo> {
   return apiPatch<SessionInfo>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/sessions/${sessionUuid}`,
     payload
+  );
+}
+
+export function deleteClubSession(
+  slug: string,
+  sessionUuid: string
+): Promise<{ status: string }> {
+  return apiDelete<{ status: string }>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/sessions/${sessionUuid}`
   );
 }
 

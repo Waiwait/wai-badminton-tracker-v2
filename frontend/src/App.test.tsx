@@ -871,3 +871,375 @@ describe("Roster player JSON import", () => {
   });
 });
 
+describe("Session location dropdown, delete session, and club venue settings", () => {
+  const clubOwnerMe = {
+    id: 1,
+    email: "owner@smash.com",
+    display_name: "Wai",
+    email_verified: true,
+    is_superuser: false,
+    can_create_clubs: true,
+    memberships: [
+      {
+        id: 10,
+        role: "owner",
+        status: "approved",
+        club: {
+          id: 1,
+          name: "London Smash",
+          slug: "london-smash",
+          max_courts: 4,
+          timezone: "Europe/London",
+        },
+        linked_player: null,
+      },
+    ],
+  };
+
+  it("lets admins pick a saved location or add a custom location from the dropdown when starting a session", async () => {
+    const createRequests: unknown[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(clubOwnerMe), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/settings")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              name: "London Smash",
+              slug: "london-smash",
+              max_courts: 4,
+              timezone: "Europe/London",
+              venues: ["Main Hall", "Westway Sports Centre"],
+              games_played_weight: 25,
+              fairness_weight: 10,
+              played_with_weight: 7,
+              played_against_weight: 4,
+              gender_weight: 2,
+              skill_difference_weight: 3,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/sessions") && method === "GET") {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/sessions") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { venue: string };
+        createRequests.push(body);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 50,
+              uuid: "22222222-2222-2222-2222-222222222222",
+              club_slug: "london-smash",
+              club_name: "London Smash",
+              date: "2026-12-30",
+              venue: body.venue,
+              active: true,
+              max_courts: 4,
+              player_count: 0,
+              match_count: 0,
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/state")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              session: {
+                id: 50,
+                uuid: "22222222-2222-2222-2222-222222222222",
+                club_slug: "london-smash",
+                club_name: "London Smash",
+                date: "2026-12-30",
+                venue: "Swiss Cottage Leisure Centre",
+                active: true,
+                max_courts: 4,
+              },
+              is_admin: true,
+              courts: [],
+              upcoming_matches: [],
+              waiting_players: [],
+              paused_players: [],
+              pairs: [],
+              history: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/sessions"]);
+    expect(await screen.findByText("No active session right now")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^start session$/i }));
+
+    const select = await screen.findByLabelText("Location");
+    expect(screen.getByRole("option", { name: "Main Hall" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Westway Sports Centre" })).toBeInTheDocument();
+
+    // Select custom location and verify save_venue defaults to true
+    fireEvent.change(select, { target: { value: "__custom__" } });
+    const customInput = await screen.findByLabelText("New location name");
+    fireEvent.change(customInput, { target: { value: "Swiss Cottage Leisure Centre" } });
+
+    const submitButtons = screen.getAllByRole("button", { name: /^start session$/i });
+    fireEvent.click(submitButtons[submitButtons.length - 1]);
+
+    expect(await screen.findByText(/Swiss Cottage Leisure Centre/)).toBeInTheDocument();
+    expect(createRequests).toHaveLength(1);
+    expect(createRequests[0]).toEqual(
+      expect.objectContaining({
+        venue: "Swiss Cottage Leisure Centre",
+        save_venue: true,
+      })
+    );
+  });
+
+  it("confirms and deletes a session from the Sessions page", async () => {
+    let sessionsState = [
+      {
+        id: 1,
+        uuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        club_slug: "london-smash",
+        club_name: "London Smash",
+        date: "2026-12-28",
+        venue: "Westway Sports Centre",
+        active: false,
+        max_courts: 4,
+        player_count: 8,
+        match_count: 6,
+      },
+    ];
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(clubOwnerMe), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/settings")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              name: "London Smash",
+              slug: "london-smash",
+              max_courts: 4,
+              timezone: "Europe/London",
+              venues: ["Main Hall", "Westway Sports Centre"],
+              games_played_weight: 25,
+              fairness_weight: 10,
+              played_with_weight: 7,
+              played_against_weight: 4,
+              gender_weight: 2,
+              skill_difference_weight: 3,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/sessions") && method === "GET") {
+        return Promise.resolve(
+          new Response(JSON.stringify(sessionsState), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (
+        url.endsWith(
+          "/api/tracker/clubs/london-smash/sessions/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ) &&
+        method === "DELETE"
+      ) {
+        sessionsState = [];
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: "ok" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/sessions"]);
+    expect(await screen.findByText("Westway Sports Centre")).toBeInTheDocument();
+    expect(screen.getByText("8 players")).toBeInTheDocument();
+    expect(screen.getByText("6 matches")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete Westway Sports Centre (2026-12-28)" })
+    );
+
+    expect(
+      await screen.findByText(/permanently removes the session and cannot be undone/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^delete session$/i }));
+
+    expect(
+      await screen.findByText("Completed sessions will appear here with their leaderboards.")
+    ).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/tracker/clubs/london-smash/sessions/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      expect.objectContaining({ method: "DELETE" })
+    );
+  });
+
+  it("lets admins add, promote, remove, and save session locations in Club Settings", async () => {
+    let savedPatchBody: unknown = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(clubOwnerMe), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings") && method === "GET") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              name: "London Smash",
+              slug: "london-smash",
+              max_courts: 4,
+              timezone: "Europe/London",
+              venues: ["Main Hall"],
+              games_played_weight: 25,
+              fairness_weight: 10,
+              played_with_weight: 7,
+              played_against_weight: 4,
+              gender_weight: 2,
+              skill_difference_weight: 3,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings") && method === "PATCH") {
+        savedPatchBody = JSON.parse(String(init?.body ?? "{}"));
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              slug: "london-smash",
+              ...(savedPatchBody as Record<string, unknown>),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/settings"]);
+    expect(await screen.findByText("Session locations")).toBeInTheDocument();
+    expect(screen.getByText("Main Hall")).toBeInTheDocument();
+
+    const addInput = screen.getByLabelText("Add session location");
+    fireEvent.change(addInput, { target: { value: "Sobell Leisure Centre" } });
+    fireEvent.click(screen.getByRole("button", { name: /add location/i }));
+
+    expect(screen.getByText("Sobell Leisure Centre")).toBeInTheDocument();
+
+    // Promote Sobell Leisure Centre to default
+    fireEvent.click(
+      screen.getByRole("button", { name: "Set Sobell Leisure Centre as default location" })
+    );
+
+    // Save changes
+    fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
+
+    expect(await screen.findByText("Club settings saved")).toBeInTheDocument();
+    expect(savedPatchBody).toEqual(
+      expect.objectContaining({
+        venues: ["Sobell Leisure Centre", "Main Hall"],
+      })
+    );
+  });
+});
+
+
