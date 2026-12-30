@@ -6,7 +6,7 @@ Multi-club badminton session tracker, matchmaking engine, and mobile-first club 
 
 - **Backend:** Django 5 + [Django Ninja](https://django-ninja.dev/) + PostgreSQL + OpenSkill
 - **Frontend:** React + TypeScript + Vite + Tailwind CSS v4 + TanStack Query (ready for shadcn/ui)
-- **Deployment:** Single 2-stage Docker container (Vite build served by Django + Whitenoise)
+- **Deployment:** Single 2-stage Docker container (Vite build served by Django + Whitenoise) — see [DEPLOYMENT.md](DEPLOYMENT.md) for Render + Aiven setup.
 
 ## Project Structure
 
