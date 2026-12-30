@@ -5,11 +5,13 @@ import {
   Link2,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
   Upload,
   UserCheck,
+  UserMinus,
   X,
 } from "lucide-react";
 import { useParams } from "react-router-dom";
@@ -34,6 +36,8 @@ import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { cn } from "@/lib/utils";
 import { ImportPlayersModal } from "./ImportPlayersModal";
+import { RemoveInactivePlayersModal } from "./RemoveInactivePlayersModal";
+import { ResetSigmaModal } from "./ResetSigmaModal";
 
 export function RosterPage() {
   const { slug = "" } = useParams<{ slug: string }>();
@@ -44,8 +48,10 @@ export function RosterPage() {
   const [search, setSearch] = useState("");
   const [genderFilter, setGenderFilter] = useState<"ALL" | Gender>("ALL");
 
-  // Import Players Modal state
+  // Import & Roster Maintenance Modal states
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [resetSigmaModalOpen, setResetSigmaModalOpen] = useState(false);
+  const [removeInactiveModalOpen, setRemoveInactiveModalOpen] = useState(false);
 
   // Add / Edit Player Modal state
   const [playerModalOpen, setPlayerModalOpen] = useState(false);
@@ -286,32 +292,56 @@ export function RosterPage() {
         </section>
       )}
 
-      {/* Segmented Tabs */}
-      <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1">
-        <button
-          type="button"
-          onClick={() => setTab("players")}
-          className={cn(
-            "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
-            tab === "players"
-              ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
-              : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
-          )}
-        >
-          Players ({players.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("accounts")}
-          className={cn(
-            "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
-            tab === "accounts"
-              ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
-              : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
-          )}
-        >
-          Club Accounts ({memberships.length})
-        </button>
+      {/* Segmented Tabs & Roster Maintenance Actions */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1 self-start">
+          <button
+            type="button"
+            onClick={() => setTab("players")}
+            className={cn(
+              "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
+              tab === "players"
+                ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+            )}
+          >
+            Players ({players.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab("accounts")}
+            className={cn(
+              "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
+              tab === "accounts"
+                ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+            )}
+          >
+            Club Accounts ({memberships.length})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setResetSigmaModalOpen(true)}
+            disabled={players.length === 0}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset σ to 4
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setRemoveInactiveModalOpen(true)}
+            disabled={players.length === 0}
+            className="hover:border-rose-300 hover:text-rose-700 dark:hover:border-rose-500/40 dark:hover:text-rose-300"
+          >
+            <UserMinus className="h-3.5 w-3.5" />
+            Remove inactive
+          </Button>
+        </div>
       </div>
 
       {tab === "players" ? (
@@ -585,6 +615,21 @@ export function RosterPage() {
       <ImportPlayersModal
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
+        slug={slug}
+      />
+
+      {/* Reset Variance (Sigma) Modal */}
+      <ResetSigmaModal
+        open={resetSigmaModalOpen}
+        onClose={() => setResetSigmaModalOpen(false)}
+        slug={slug}
+        players={players}
+      />
+
+      {/* Remove Inactive Members Modal */}
+      <RemoveInactivePlayersModal
+        open={removeInactiveModalOpen}
+        onClose={() => setRemoveInactiveModalOpen(false)}
         slug={slug}
       />
     </div>
