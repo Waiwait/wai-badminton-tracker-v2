@@ -111,7 +111,7 @@ export function SettingsPage() {
     queryFn: () => getClubSettings(slug),
   });
 
-  const [form, setForm] = useState<Omit<ClubSettings, "id" | "slug"> | null>(null);
+  const [form, setForm] = useState<Omit<ClubSettings, "id" | "slug" | "timezone"> | null>(null);
   const [newVenue, setNewVenue] = useState("");
   const [venueError, setVenueError] = useState("");
 
@@ -120,7 +120,6 @@ export function SettingsPage() {
       setForm({
         name: settings.name,
         max_courts: settings.max_courts,
-        timezone: settings.timezone,
         venues: settings.venues ?? [],
         games_played_weight: settings.games_played_weight,
         fairness_weight: settings.fairness_weight,
@@ -263,15 +262,6 @@ export function SettingsPage() {
             max={50}
             value={form.max_courts}
             onChange={(e) => setForm({ ...form, max_courts: Number(e.target.value) || 1 })}
-            required
-          />
-
-          <Input
-            label="Timezone"
-            name="timezone"
-            value={form.timezone}
-            onChange={(e) => setForm({ ...form, timezone: e.target.value })}
-            placeholder="Europe/London"
             required
           />
         </div>

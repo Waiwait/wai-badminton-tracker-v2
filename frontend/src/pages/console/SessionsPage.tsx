@@ -6,7 +6,6 @@ import {
   CalendarPlus,
   CheckCircle2,
   Clock,
-  Copy,
   ExternalLink,
   Info,
   LayoutGrid,
@@ -321,12 +320,6 @@ export function SessionsPage() {
     setEditSignupOpen(session.signup_open ?? true);
   }
 
-  function copyShareLink(uuid: string) {
-    const url = `${window.location.origin}/s/${uuid}`;
-    navigator.clipboard?.writeText(url);
-    notify("Live player link copied");
-  }
-
   function handleCreateSubmit(e: FormEvent) {
     e.preventDefault();
     if (selectedVenue === CUSTOM_VENUE_VALUE && !customVenue.trim()) {
@@ -578,11 +571,6 @@ export function SessionsPage() {
             </Button>
           </Link>
 
-          <Button variant="secondary" size="lg" onClick={() => copyShareLink(session.uuid)}>
-            <Copy className="h-4 w-4" />
-            Copy Player Link
-          </Button>
-
           <Link to={`/s/${session.uuid}/summary`}>
             <Button variant="secondary" size="lg">
               <Trophy className="h-4 w-4" />
@@ -682,10 +670,6 @@ export function SessionsPage() {
                 Board
               </Button>
             </Link>
-            <Button variant="ghost" size="sm" onClick={() => copyShareLink(session.uuid)}>
-              <Copy className="h-3.5 w-3.5" />
-              Share link
-            </Button>
           </div>
 
           {isAdmin && (

@@ -2,7 +2,6 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
-  Copy,
   History,
   LayoutGrid,
   Play,
@@ -248,11 +247,6 @@ export function LiveSessionPage() {
     ...state.upcoming_matches.flatMap((u) => [...u.team1, ...u.team2].map((p) => p.id)),
   ]);
 
-  function copyLink() {
-    navigator.clipboard?.writeText(window.location.href);
-    notify("Live board link copied");
-  }
-
   const showCourtsSection = mobileTab === "courts";
   const showHistorySection = mobileTab === "history";
 
@@ -331,11 +325,6 @@ export function LiveSessionPage() {
                   isFetching && "animate-spin text-brand-600 dark:text-brand-400"
                 )}
               />
-            </Button>
-
-            <Button variant="secondary" size="sm" onClick={copyLink}>
-              <Copy className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Share</span>
             </Button>
 
             <Link to={`/s/${session.uuid}/summary`}>

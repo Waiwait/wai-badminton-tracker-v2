@@ -1,18 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Copy, Medal, Trophy } from "lucide-react";
+import { ArrowLeft, Medal, Trophy } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 
 import { getSessionSummary } from "@/api/tracker";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
-import { useToast } from "@/components/ui/Toast";
 import { cn, formatSessionDate } from "@/lib/utils";
 import { PlayerChip } from "@/pages/live/PlayerChip";
 
 export function SessionSummaryPage() {
   const { uuid = "" } = useParams<{ uuid: string }>();
-  const { notify } = useToast();
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["session", uuid, "summary"],
@@ -49,11 +47,6 @@ export function SessionSummaryPage() {
   const { session, leaderboard } = data;
   const podium = leaderboard.slice(0, 3);
 
-  function copySummaryLink() {
-    navigator.clipboard?.writeText(window.location.href);
-    notify("Summary link copied");
-  }
-
   return (
     <div className="min-h-screen bg-canvas pb-12">
       <header className="border-b border-slate-200/80 dark:border-slate-800 bg-white dark:bg-surface">
@@ -78,10 +71,6 @@ export function SessionSummaryPage() {
 
           <div className="flex items-center gap-1.5">
             <ThemeToggle />
-            <Button variant="secondary" size="sm" onClick={copySummaryLink}>
-              <Copy className="h-3.5 w-3.5" />
-              Share
-            </Button>
           </div>
         </div>
       </header>
