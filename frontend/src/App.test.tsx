@@ -1105,7 +1105,7 @@ describe("Session member sign-up and upcoming/past filtering", () => {
     // Sign up for Friday session
     fireEvent.click(screen.getByRole("button", { name: /^sign up$/i }));
     expect(await screen.findByRole("button", { name: /cancel sign-up/i })).toBeInTheDocument();
-    expect(screen.getByText("2/16")).toBeInTheDocument();
+    expect(screen.getByText("2 / 16 signed up")).toBeInTheDocument();
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/tracker/sessions/22222222-2222-2222-2222-222222222222/signup",
       expect.objectContaining({ method: "POST" })
@@ -1114,7 +1114,7 @@ describe("Session member sign-up and upcoming/past filtering", () => {
     // Cancel sign-up
     fireEvent.click(screen.getByRole("button", { name: /cancel sign-up/i }));
     expect(await screen.findByRole("button", { name: /^sign up$/i })).toBeInTheDocument();
-    expect(screen.getByText("1/16")).toBeInTheDocument();
+    expect(screen.getByText("1 / 16 signed up")).toBeInTheDocument();
 
     // Switch filter tab to Past sessions
     fireEvent.click(screen.getByRole("tab", { name: "Past" }));
@@ -2346,6 +2346,7 @@ describe("Monzo.me session payments and webhook settings", () => {
     // Member signs up -> immediately opens payment popup modal without needing page refresh
     fireEvent.click(screen.getByRole("button", { name: /^sign up$/i }));
     expect(await screen.findByText("You're signed up — pay via Monzo.me")).toBeInTheDocument();
+    expect(screen.getByText("Requires payment")).toBeInTheDocument();
     expect(
       screen.getByText(/Payments may take a few moments to go through after you complete payment/i)
     ).toBeInTheDocument();
@@ -2361,13 +2362,21 @@ describe("Monzo.me session payments and webhook settings", () => {
     isPaid = true;
     fireEvent.click(screen.getByRole("button", { name: /^check status$/i }));
     expect(await screen.findByText("Payment confirmed")).toBeInTheDocument();
-    expect(screen.getByText("Paid £8.50 — no payment needed")).toBeInTheDocument();
+    expect(screen.getAllByText("Paid · £8.50").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/no payment needed/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/confirmed by club admin/i)).not.toBeInTheDocument();
 
-    // Close modal -> inline banner also shows Paid / No payment needed and hides payment link
+    // Close modal -> inline banner shows Paid cleanly without clutter and hides payment link
     fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
     expect(await screen.findByText("Paid · £8.50")).toBeInTheDocument();
-    expect(screen.getByText("No payment needed")).toBeInTheDocument();
+    expect(screen.queryByText(/no payment needed/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/confirmed by club admin/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /pay £8\.50 via monzo\.me/i })).not.toBeInTheDocument();
+
+    // Decluttered session card: sign-up count appears once, no redundant max/spots-left copy
+    expect(screen.getAllByText("1 / 16 signed up")).toHaveLength(1);
+    expect(screen.queryByText(/spots \(max/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/spots? left/i)).not.toBeInTheDocument();
   });
 });
 
@@ -2767,7 +2776,8 @@ describe("Copy improvements, invite-only signup, pause-only live panel, and sess
 
     renderApp(["/c/london-smash/sessions"]);
     expect(await screen.findByText("Full Hall Page 1")).toBeInTheDocument();
-    expect(screen.getByText("18/18")).toBeInTheDocument();
+    expect(screen.getAllByText("18 / 18 signed up")).toHaveLength(1);
+    expect(screen.getAllByText("Full")).toHaveLength(1);
     // Players stay hidden until the interactive box is clicked
     expect(screen.queryByText("Player 18")).not.toBeInTheDocument();
 

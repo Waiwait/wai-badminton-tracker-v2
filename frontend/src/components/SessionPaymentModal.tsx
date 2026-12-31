@@ -50,20 +50,11 @@ export function SessionPaymentModal({
     >
       {isPaid ? (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-brand-200/80 dark:border-brand-500/30 bg-brand-50/70 dark:bg-brand-500/10 p-4 flex items-start gap-3">
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-brand-700 dark:text-brand-300 mt-0.5" />
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-brand-950 dark:text-brand-100">
-                Paid {formattedAmount} — no payment needed
-              </p>
-              <p className="text-xs text-brand-800/85 dark:text-brand-200/85">
-                {payment.payment_method === "monzo"
-                  ? "Confirmed automatically via Monzo."
-                  : payment.payment_method === "manual"
-                    ? "Marked as paid by a club admin."
-                    : "Your payment has been confirmed."}
-              </p>
-            </div>
+          <div className="rounded-2xl border border-brand-200/80 dark:border-brand-500/30 bg-brand-50/70 dark:bg-brand-500/10 p-4 flex items-center gap-3">
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-brand-700 dark:text-brand-300" />
+            <p className="text-sm font-semibold text-brand-950 dark:text-brand-100">
+              Paid · {formattedAmount}
+            </p>
           </div>
 
           <div className="flex justify-end">
@@ -119,7 +110,7 @@ export function SessionPaymentModal({
             <div className="flex items-center gap-2">
               <Badge tone="amber">
                 <Clock className="h-3 w-3" />
-                Payment pending
+                Requires payment
               </Badge>
               <span className="inline-flex items-center gap-1.5 text-[11px] text-amber-800/85 dark:text-amber-300/85">
                 <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
