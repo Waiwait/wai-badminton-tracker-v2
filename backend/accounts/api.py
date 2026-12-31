@@ -271,6 +271,10 @@ def _serialize_account(
     *,
     invited_club_slug: str | None = None,
 ) -> AccountOut:
+    if account.is_superuser:
+        # Superusers created outside the API (createsuperuser, admin, DB flag) never went
+        # through promotion, so make sure they are owners of the admins club.
+        ensure_superadmin_in_admins_club(account)
     memberships = (
         ClubMembership.objects.filter(account=account)
         .select_related("club")
