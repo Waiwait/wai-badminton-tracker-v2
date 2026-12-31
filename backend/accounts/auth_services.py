@@ -419,9 +419,11 @@ def verify_magic_link(raw_token: str) -> tuple[Account, Club | None]:
     token_hash = _hash_secret("magic-token", token)
 
     with transaction.atomic():
+        # Avoid select_related("invite_club") here: invite_club is nullable, so
+        # combining it with select_for_update() produces a LEFT OUTER JOIN ... FOR UPDATE
+        # which PostgreSQL rejects with NotSupportedError.
         challenge = (
             EmailLoginChallenge.objects.select_for_update()
-            .select_related("invite_club")
             .filter(token_hash=token_hash, consumed_at__isnull=True, expires_at__gt=now)
             .first()
         )
@@ -464,9 +466,11 @@ def verify_email_code(
     redeemed_club: Club | None = None
 
     with transaction.atomic():
+        # Avoid select_related("invite_club") here: invite_club is nullable, so
+        # combining it with select_for_update() produces a LEFT OUTER JOIN ... FOR UPDATE
+        # which PostgreSQL rejects with NotSupportedError.
         active_challenges = list(
             EmailLoginChallenge.objects.select_for_update()
-            .select_related("invite_club")
             .filter(email=email, consumed_at__isnull=True, expires_at__gt=now)
             .order_by("-created_at")
         )
