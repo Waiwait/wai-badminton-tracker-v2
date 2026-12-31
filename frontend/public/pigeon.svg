@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#0b2a2a"/>
+  <!-- tail feathers -->
+  <path d="M38 40 L53 36.5 Q55 36 55.3 38 L55.6 40.5 L40 44 Z" fill="#14b8a6"/>
+  <path d="M39 43 L54.5 40.5 Q56 40.2 56 42 L56 45 L41 47 Z" fill="#0d9488"/>
+  <path d="M40 46 L55 45.5 Q56 45.5 56 46.8 L56 49 L41 49.2 Z" fill="#0f766e"/>
+  <!-- legs -->
+  <path d="M26 50 V57 M25 57.5 H29" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  <path d="M33 50 V57 M32 57.5 H36" stroke="#f59e0b" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+  <!-- body + wing -->
+  <path d="M21.5 17 Q22 8 29.5 8 Q36.5 8 36.5 15.5 L35 29 L49 48.5 Q49.6 49.6 48.2 49.6 L26 49 Q15 47.5 15.3 38 L16.5 28 Q17 24 18 22 Z" fill="#2dd4bf"/>
+  <!-- eye -->
+  <circle cx="28.5" cy="15" r="4.4" fill="#fff"/>
+  <circle cx="28.3" cy="15" r="2.5" fill="#0b2a2a"/>
+  <!-- beak -->
+  <path d="M22.5 14.5 L16.5 17 Q16.2 17.8 17 18 L22.6 18.2 Z" fill="#f59e0b"/>
+</svg>

@@ -209,6 +209,26 @@ class SessionSignedUpPlayerOut(Schema):
     payment_method: Literal["", "manual", "monzo"] | None = None
 
 
+class SessionWaitlistPlayerOut(Schema):
+    player_id: int
+    name: str
+    gender: Literal["M", "F"]
+    skill_tier: SkillTier | None = None
+    position: int
+
+
+class TransferCandidateOut(Schema):
+    player_id: int
+    name: str
+    gender: Literal["M", "F"]
+    skill_tier: SkillTier | None = None
+    waitlist_position: int | None = None
+
+
+class SessionTransferIn(Schema):
+    to_player_id: int
+
+
 class SessionViewerPaymentOut(Schema):
     player_session_id: int
     amount: Decimal
@@ -245,6 +265,9 @@ class SessionOut(Schema):
     is_signed_up: bool = False
     viewer_payment: SessionViewerPaymentOut | None = None
     signed_up_players: list[SessionSignedUpPlayerOut] = []
+    waitlist_count: int = 0
+    viewer_waitlist_position: int | None = None
+    waitlist: list[SessionWaitlistPlayerOut] = []
 
 
 class SessionListOut(Schema):

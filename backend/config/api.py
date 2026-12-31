@@ -4,7 +4,7 @@ from accounts.api import router as accounts_router
 from tracker.api import router as tracker_router
 
 api = NinjaAPI(
-    title="Wai Badminton Tracker v2 API",
+    title="WBT API",
     version="0.1.0",
 )
 

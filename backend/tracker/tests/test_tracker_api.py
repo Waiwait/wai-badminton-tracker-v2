@@ -890,21 +890,23 @@ def test_member_session_signup_puts_player_on_roster_capacity_and_cancel(client)
     client.force_login(bob_account)
     assert client.post(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 201
 
-    # Cara hits capacity limit (409)
+    # Cara hits capacity limit -> joins the queue instead of the roster
     client.force_login(cara_account)
     full_resp = client.post(f"/api/tracker/sessions/{session_uuid}/signup")
-    assert full_resp.status_code == 409
+    assert full_resp.status_code == 201
+    assert full_resp.json()["is_signed_up"] is False
+    assert full_resp.json()["viewer_waitlist_position"] == 1
 
     # Alice cancels her sign-up -> removed from roster, freeing a spot for Cara
     client.force_login(alice_account)
     cancel_resp = client.delete(f"/api/tracker/sessions/{session_uuid}/signup")
     assert cancel_resp.status_code == 200
     assert cancel_resp.json()["is_signed_up"] is False
-    assert cancel_resp.json()["player_count"] == 1
+    assert cancel_resp.json()["player_count"] == 2
     assert not PlayerSession.objects.filter(session__uuid=session_uuid, player=alice).exists()
 
-    client.force_login(cara_account)
-    assert client.post(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 201
+    # Cara is promoted from the queue automatically
+    assert PlayerSession.objects.filter(session__uuid=session_uuid, player__account=cara_account).exists()
 
     # Admin closes sign-ups -> members cannot sign up or cancel
     client.force_login(owner)

@@ -214,6 +214,34 @@ class PlayerSession(models.Model):
         return f"{self.player.name} @ {self.session.date}"
 
 
+class SessionWaitlistEntry(models.Model):
+    """A player queued for a spot in a full session (first come, first served)."""
+
+    session = models.ForeignKey(
+        Session,
+        on_delete=models.CASCADE,
+        related_name="waitlist_entries",
+    )
+    player = models.ForeignKey(
+        Player,
+        on_delete=models.CASCADE,
+        related_name="waitlist_entries",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session", "player"],
+                name="unique_waitlist_player_per_session",
+            ),
+        ]
+        ordering = ["created_at", "id"]
+
+    def __str__(self) -> str:
+        return f"{self.player.name} waitlisted @ {self.session.date}"
+
+
 class Court(models.Model):
     session = models.ForeignKey(
         Session,

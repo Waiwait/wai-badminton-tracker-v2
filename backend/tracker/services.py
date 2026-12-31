@@ -34,6 +34,7 @@ from .models import (
     Player,
     PlayerSession,
     Session,
+    SessionWaitlistEntry,
     UpcomingMatch,
 )
 from .monzo import build_monzo_me_url, ensure_payment_reference
@@ -68,8 +69,10 @@ from .schemas import (
     SessionStateOut,
     SessionSummaryOut,
     SessionViewerPaymentOut,
+    SessionWaitlistPlayerOut,
     SkillTier,
     SwitchPlayersOut,
+    TransferCandidateOut,
     UpcomingMatchOut,
 )
 
@@ -214,8 +217,12 @@ def serialize_session(
     include_roster: bool = True,
     viewer_player_session: PlayerSession | None = None,
     skill_tiers: dict[int, SkillTier] | None = None,
+    prefetched_waitlist: list[SessionWaitlistEntry] | None = None,
 ) -> SessionOut:
     signed_up_players: list[SessionSignedUpPlayerOut] = []
+    waitlist_out: list[SessionWaitlistPlayerOut] = []
+    waitlist_count = 0
+    viewer_waitlist_position: int | None = None
     paid_count: int | None = None
 
     if include_roster:
@@ -257,6 +264,26 @@ def serialize_session(
             else None
         )
         player_count = len(signed_up_players)
+        waitlist_entries = (
+            prefetched_waitlist
+            if prefetched_waitlist is not None
+            else list(
+                SessionWaitlistEntry.objects.filter(session=session).select_related("player")
+            )
+        )
+        for idx, entry in enumerate(waitlist_entries, start=1):
+            waitlist_out.append(
+                SessionWaitlistPlayerOut(
+                    player_id=entry.player_id,
+                    name=entry.player.name,
+                    gender=entry.player.gender,  # type: ignore[arg-type]
+                    skill_tier=tiers.get(entry.player_id),
+                    position=idx,
+                )
+            )
+            if entry.player_id == viewer_player_id:
+                viewer_waitlist_position = idx
+        waitlist_count = len(waitlist_out)
         if is_admin and session.payments_enabled:
             paid_count = sum(1 for ps in player_sessions_sorted if ps.paid)
     else:
@@ -300,6 +327,9 @@ def serialize_session(
         is_signed_up=is_signed_up,
         viewer_payment=viewer_payment,
         signed_up_players=signed_up_players,
+        waitlist_count=waitlist_count,
+        viewer_waitlist_position=viewer_waitlist_position,
+        waitlist=waitlist_out,
     )
 
 
@@ -678,6 +708,53 @@ def _ensure_player_removable_from_session(
             raise HttpError(409, "Cannot remove a player who is currently in an upcoming match.")
 
 
+def _create_session_signup(session: Session, player: Player) -> PlayerSession:
+    """Create the PlayerSession row for a confirmed spot (caller holds the session lock)."""
+    ps = PlayerSession.objects.create(
+        session=session,
+        player=player,
+        pause=True,
+        paid=not session.payments_enabled,
+    )
+    if (
+        session.payments_enabled
+        and session.club.payments_enabled
+        and session.club.monzo_payments_enabled
+    ):
+        ensure_payment_reference(ps)
+    return ps
+
+
+def _session_is_full(session: Session) -> bool:
+    if session.max_players is None:
+        return False
+    return PlayerSession.objects.filter(session=session).count() >= session.max_players
+
+
+def promote_waitlist(session: Session) -> list[int]:
+    """Fill any free spots from the queue, in order. Returns promoted player ids."""
+    promoted: list[int] = []
+    entries = SessionWaitlistEntry.objects.filter(session=session).select_related("player")
+    for entry in list(entries):
+        if _session_is_full(session):
+            break
+        player = entry.player
+        already_in = PlayerSession.objects.filter(session=session, player=player).exists()
+        entry.delete()
+        if already_in or player.archived:
+            continue
+        _create_session_signup(session, player)
+        promoted.append(player.id)
+    return promoted
+
+
+def _viewer_player_or_400(session: Session, account: Account, message: str) -> Player:
+    player = Player.objects.filter(club=session.club, account=account, archived=False).first()
+    if player is None:
+        raise HttpError(400, message)
+    return player
+
+
 def signup_for_session_service(session: Session, account: Account) -> SessionOut:
     with transaction.atomic():
         locked_session = Session.objects.select_for_update().select_related("club").get(
@@ -686,17 +763,12 @@ def signup_for_session_service(session: Session, account: Account) -> SessionOut
         if not locked_session.club.session_signups_enabled:
             raise HttpError(400, "Session sign-ups are not enabled for this club.")
 
-        player = Player.objects.filter(
-            club=locked_session.club,
-            account=account,
-            archived=False,
-        ).first()
-        if player is None:
-            raise HttpError(
-                400,
-                "Your account is not linked to a player profile in this club yet. "
-                "Ask a club admin to link your account in Members.",
-            )
+        player = _viewer_player_or_400(
+            locked_session,
+            account,
+            "Your account is not linked to a player profile in this club yet. "
+            "Ask a club admin to link your account in Members.",
+        )
 
         if get_session_status(locked_session) == "past":
             raise HttpError(400, "Cannot sign up for a past or ended session.")
@@ -705,25 +777,17 @@ def signup_for_session_service(session: Session, account: Account) -> SessionOut
 
         if PlayerSession.objects.filter(session=locked_session, player=player).exists():
             raise HttpError(409, "You are already signed up for this session.")
+        if SessionWaitlistEntry.objects.filter(session=locked_session, player=player).exists():
+            raise HttpError(409, "You are already in the queue for this session.")
 
-        if locked_session.max_players is not None:
-            current_count = PlayerSession.objects.filter(session=locked_session).count()
-            if current_count >= locked_session.max_players:
-                raise HttpError(409, "This session is full.")
-
-        auto_paid = not locked_session.payments_enabled
-        ps = PlayerSession.objects.create(
-            session=locked_session,
-            player=player,
-            pause=True,
-            paid=auto_paid,
-        )
-        if (
-            locked_session.payments_enabled
-            and locked_session.club.payments_enabled
-            and locked_session.club.monzo_payments_enabled
-        ):
-            ensure_payment_reference(ps)
+        # Make sure any free spots go to people already queued before us.
+        promote_waitlist(locked_session)
+        if _session_is_full(locked_session) or SessionWaitlistEntry.objects.filter(
+            session=locked_session
+        ).exists():
+            SessionWaitlistEntry.objects.create(session=locked_session, player=player)
+        else:
+            _create_session_signup(locked_session, player)
         return serialize_session(
             locked_session,
             viewer_player_id=player.id,
@@ -739,19 +803,25 @@ def cancel_session_signup_service(session: Session, account: Account) -> Session
         if not locked_session.club.session_signups_enabled:
             raise HttpError(400, "Session sign-ups are not enabled for this club.")
 
-        player = Player.objects.filter(
-            club=locked_session.club,
-            account=account,
-            archived=False,
-        ).first()
-        if player is None:
-            raise HttpError(
-                400,
-                "Your account is not linked to a player profile in this club yet.",
-            )
+        player = _viewer_player_or_400(
+            locked_session,
+            account,
+            "Your account is not linked to a player profile in this club yet.",
+        )
 
         if get_session_status(locked_session) == "past":
             raise HttpError(400, "Cannot cancel sign-up for a past or ended session.")
+
+        # Leaving the queue is always allowed.
+        queued = SessionWaitlistEntry.objects.filter(session=locked_session, player=player)
+        if queued.exists():
+            queued.delete()
+            return serialize_session(
+                locked_session,
+                viewer_player_id=player.id,
+                is_admin=is_club_admin(account, locked_session.club),
+            )
+
         if not locked_session.signup_open:
             raise HttpError(
                 400,
@@ -764,6 +834,7 @@ def cancel_session_signup_service(session: Session, account: Account) -> Session
 
         _ensure_player_removable_from_session(locked_session, ps, self_service=True)
         ps.delete()
+        promote_waitlist(locked_session)
         return serialize_session(
             locked_session,
             viewer_player_id=player.id,
@@ -773,13 +844,101 @@ def cancel_session_signup_service(session: Session, account: Account) -> Session
 
 def remove_player_from_session_service(session: Session, player_id: int) -> None:
     with transaction.atomic():
-        locked_session = Session.objects.select_for_update().get(pk=session.pk)
+        locked_session = Session.objects.select_for_update().select_related("club").get(
+            pk=session.pk
+        )
         ps = PlayerSession.objects.filter(session=locked_session, player_id=player_id).first()
         if ps is None:
             raise HttpError(404, "Player is not in this session.")
 
         _ensure_player_removable_from_session(locked_session, ps, self_service=False)
         ps.delete()
+        promote_waitlist(locked_session)
+
+
+def list_transfer_candidates(session: Session, account: Account) -> list[TransferCandidateOut]:
+    """Club players who could receive the viewer's spot. Queued players come first, in order."""
+    viewer = _viewer_player_or_400(
+        session, account, "Your account is not linked to a player profile in this club yet."
+    )
+    in_session = set(
+        PlayerSession.objects.filter(session=session).values_list("player_id", flat=True)
+    )
+    waitlist_positions = {
+        pid: idx
+        for idx, pid in enumerate(
+            SessionWaitlistEntry.objects.filter(session=session).values_list(
+                "player_id", flat=True
+            ),
+            start=1,
+        )
+    }
+    tiers = compute_club_skill_tiers(session.club_id)
+    players = Player.objects.filter(club=session.club, archived=False).exclude(
+        id__in=in_session | {viewer.id}
+    )
+    out = [
+        TransferCandidateOut(
+            player_id=p.id,
+            name=p.name,
+            gender=p.gender,  # type: ignore[arg-type]
+            skill_tier=tiers.get(p.id),
+            waitlist_position=waitlist_positions.get(p.id),
+        )
+        for p in players
+    ]
+    out.sort(
+        key=lambda c: (
+            c.waitlist_position is None,
+            c.waitlist_position or 0,
+            c.name.lower(),
+        )
+    )
+    return out
+
+
+def transfer_session_spot_service(
+    session: Session, account: Account, to_player_id: int
+) -> SessionOut:
+    with transaction.atomic():
+        locked_session = Session.objects.select_for_update().select_related("club").get(
+            pk=session.pk
+        )
+        if not locked_session.club.session_signups_enabled:
+            raise HttpError(400, "Session sign-ups are not enabled for this club.")
+        viewer = _viewer_player_or_400(
+            locked_session,
+            account,
+            "Your account is not linked to a player profile in this club yet.",
+        )
+        if get_session_status(locked_session) == "past":
+            raise HttpError(400, "Cannot transfer a spot in a past or ended session.")
+
+        ps = PlayerSession.objects.filter(session=locked_session, player=viewer).first()
+        if ps is None:
+            raise HttpError(404, "You don't have a spot in this session to transfer.")
+        if to_player_id == viewer.id:
+            raise HttpError(400, "You can't transfer your spot to yourself.")
+
+        target = Player.objects.filter(
+            id=to_player_id, club=locked_session.club, archived=False
+        ).first()
+        if target is None:
+            raise HttpError(404, "That player is not in this club.")
+        if PlayerSession.objects.filter(session=locked_session, player=target).exists():
+            raise HttpError(409, f"{target.name} already has a spot in this session.")
+
+        _ensure_player_removable_from_session(locked_session, ps, self_service=True)
+
+        # The spot (and its payment state) changes hands; the recipient leaves the queue.
+        SessionWaitlistEntry.objects.filter(session=locked_session, player=target).delete()
+        ps.player = target
+        ps.save(update_fields=["player"])
+        return serialize_session(
+            locked_session,
+            viewer_player_id=viewer.id,
+            is_admin=is_club_admin(account, locked_session.club),
+        )
 
 
 def _played_history_for_session(

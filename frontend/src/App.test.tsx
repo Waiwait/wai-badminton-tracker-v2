@@ -58,7 +58,7 @@ describe("App routing and console shell", () => {
     });
 
     renderApp(["/"]);
-    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to WBT")).toBeInTheDocument();
     expect(await screen.findByText("Continue with Google")).toBeInTheDocument();
     expect(screen.getByLabelText("Email address")).toBeInTheDocument();
     expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
@@ -349,7 +349,7 @@ describe("App routing and console shell", () => {
     const signOutButtons = screen.getAllByRole("button", { name: "Sign out" });
     fireEvent.click(signOutButtons[0]);
 
-    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to WBT")).toBeInTheDocument();
     expect(screen.getByLabelText("Email address")).toBeInTheDocument();
     expect(screen.queryByText("No active session right now")).not.toBeInTheDocument();
   });
@@ -405,7 +405,7 @@ describe("App routing and console shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /sign out/i }));
 
-    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to WBT")).toBeInTheDocument();
   });
 
   it("renders LiveSessionPage for a shareable session link", async () => {
@@ -547,7 +547,7 @@ describe("Theme (dark mode default)", () => {
     mockUnauthenticatedLoginFetch();
 
     renderApp(["/login"]);
-    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to WBT")).toBeInTheDocument();
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
 
@@ -569,7 +569,7 @@ describe("Theme (dark mode default)", () => {
     mockUnauthenticatedLoginFetch();
 
     renderApp(["/login"]);
-    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to WBT")).toBeInTheDocument();
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(screen.getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
   });
@@ -2406,7 +2406,7 @@ describe("Copy improvements, invite-only signup, pause-only live panel, and sess
     });
 
     const { unmount } = renderApp(["/login"]);
-    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(await screen.findByText("Sign in to WBT")).toBeInTheDocument();
     expect(screen.queryByText(/passwordless/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/no password/i)).not.toBeInTheDocument();
 

@@ -241,7 +241,7 @@ export function InvitePage() {
               {step === "verify"
                 ? `We sent a sign-in link and 6-digit code to ${email.trim()}.`
                 : invite.is_admin_club
-                  ? "You've been invited to set up and run your own club on Wai Badminton."
+                  ? "You've been invited to set up and run your own club on WBT."
                   : `You've been invited to join ${invite.club_name}.`}
             </p>
           </div>

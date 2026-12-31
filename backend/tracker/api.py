@@ -35,6 +35,7 @@ from .models import (
     Player,
     PlayerSession,
     Session,
+    SessionWaitlistEntry,
     UpcomingMatch,
 )
 from .monzo import (
@@ -87,12 +88,14 @@ from .schemas import (
     SessionSignedUpPlayerOut,
     SessionStateOut,
     SessionSummaryOut,
+    SessionTransferIn,
     SessionUpdateIn,
     SkillTier,
     StartMatchIn,
     SwitchPlayersIn,
     SwitchPlayersOut,
     TogglePaymentOut,
+    TransferCandidateOut,
 )
 from .services import (
     archive_or_delete_players,
@@ -113,7 +116,10 @@ from .services import (
     remove_player_from_session_service,
     reset_club_players_sigma,
     serialize_session,
+    list_transfer_candidates,
+    promote_waitlist,
     signup_for_session_service,
+    transfer_session_spot_service,
     start_upcoming_match_on_court,
     switch_player_service,
 )
@@ -746,6 +752,13 @@ def list_club_sessions(
         ):
             signups_by_session[ps.session_id].append(ps)
 
+    waitlist_by_session: dict[int, list[SessionWaitlistEntry]] = defaultdict(list)
+    if non_past_ids:
+        for entry in SessionWaitlistEntry.objects.filter(
+            session_id__in=non_past_ids
+        ).select_related("player"):
+            waitlist_by_session[entry.session_id].append(entry)
+
     viewer_past_ps_by_session: dict[int, PlayerSession] = {}
     if past_ids and viewer_player_id is not None:
         for ps in PlayerSession.objects.filter(
@@ -764,6 +777,7 @@ def list_club_sessions(
                     is_admin=admin,
                     club_today=club_today,
                     prefetched_player_sessions=signups_by_session.get(s.id, []),
+                    prefetched_waitlist=waitlist_by_session.get(s.id, []),
                     include_roster=True,
                     skill_tiers=skill_tiers,
                 )
@@ -926,6 +940,7 @@ def update_club_session(request, slug: str, session_uuid: UUID, payload: Session
         session.save()
         if payload.save_venue and new_venue is not None:
             _maybe_save_club_venue(club, new_venue)
+        promote_waitlist(session)
 
     _attach_session_counts([session])
     viewer_player_id = (
@@ -946,6 +961,22 @@ def signup_for_session(request, session_uuid: UUID):
 def cancel_session_signup(request, session_uuid: UUID):
     session, _ = require_session_member(request.user, session_uuid)
     return cancel_session_signup_service(session, request.user)
+
+
+@router.get(
+    "/sessions/{session_uuid}/transfer-candidates",
+    auth=django_auth,
+    response=list[TransferCandidateOut],
+)
+def get_transfer_candidates(request, session_uuid: UUID):
+    session, _ = require_session_member(request.user, session_uuid)
+    return list_transfer_candidates(session, request.user)
+
+
+@router.post("/sessions/{session_uuid}/transfer", auth=django_auth, response=SessionOut)
+def transfer_session_spot(request, session_uuid: UUID, payload: SessionTransferIn):
+    session, _ = require_session_member(request.user, session_uuid)
+    return transfer_session_spot_service(session, request.user, payload.to_player_id)
 
 
 @router.delete("/clubs/{slug}/sessions/{session_uuid}", auth=django_auth)

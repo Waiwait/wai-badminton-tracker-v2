@@ -273,6 +273,22 @@ export interface SessionSignedUpPlayer {
   payment_method?: PaymentMethod | null;
 }
 
+export interface SessionWaitlistPlayer {
+  player_id: number;
+  name: string;
+  gender: Gender;
+  skill_tier?: SkillTier | null;
+  position: number;
+}
+
+export interface TransferCandidate {
+  player_id: number;
+  name: string;
+  gender: Gender;
+  skill_tier?: SkillTier | null;
+  waitlist_position?: number | null;
+}
+
 export interface SessionViewerPayment {
   player_session_id: number;
   amount: string;
@@ -309,6 +325,9 @@ export interface SessionInfo {
   is_signed_up?: boolean;
   viewer_payment?: SessionViewerPayment | null;
   signed_up_players?: SessionSignedUpPlayer[];
+  waitlist_count?: number;
+  viewer_waitlist_position?: number | null;
+  waitlist?: SessionWaitlistPlayer[];
 }
 
 export interface SessionListResult {

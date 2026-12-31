@@ -30,22 +30,12 @@ const OAUTH_ERROR_MESSAGES: Record<string, string> = {
 
 export function BrandMark() {
   return (
-    <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-brand-700 dark:bg-brand-600 text-white shadow-xs">
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        className="h-5 w-5"
-        aria-hidden="true"
-      >
-        <path d="M5 19 19 5" />
-        <path d="M12 5h7v7" />
-        <circle cx="7" cy="17" r="3" />
-      </svg>
-    </div>
+    <img
+      src="/pigeon.svg"
+      alt=""
+      aria-hidden="true"
+      className="h-10 w-10 rounded-xl shadow-xs"
+    />
   );
 }
 
@@ -206,7 +196,7 @@ export function AuthPage() {
           </div>
           <div className="space-y-1">
             <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-              {step === "verify" ? "Check your email" : "Sign in to Wai Badminton"}
+              {step === "verify" ? "Check your email" : "Sign in to WBT"}
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">
               {step === "verify"
