@@ -25,13 +25,6 @@ export function SessionPaymentBanner({
   const formattedAmount = formatGbp(payment.amount) ?? `£${payment.amount}`;
 
   if (payment.status === "paid") {
-    const methodText =
-      payment.payment_method === "monzo"
-        ? "Confirmed automatically via Monzo"
-        : payment.payment_method === "manual"
-          ? "Confirmed by club admin"
-          : "Confirmed";
-
     return (
       <div
         className={
@@ -45,12 +38,6 @@ export function SessionPaymentBanner({
             <CheckCircle2 className="h-3 w-3" />
             Paid · {formattedAmount}
           </Badge>
-          <span className="text-brand-900 dark:text-brand-200 font-medium">
-            No payment needed
-          </span>
-          <span className="text-xs text-brand-700/80 dark:text-brand-300/80">
-            · {methodText}
-          </span>
         </div>
       </div>
     );
@@ -68,7 +55,7 @@ export function SessionPaymentBanner({
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone="amber">
             <Clock className="h-3 w-3" />
-            Payment pending · {formattedAmount}
+            Requires payment · {formattedAmount}
           </Badge>
           <span className="inline-flex items-center gap-1 rounded-md bg-white/80 dark:bg-slate-900/70 border border-amber-200/80 dark:border-amber-500/25 px-2 py-0.5 text-xs font-mono text-amber-950 dark:text-amber-200">
             Ref: {payment.payment_reference}

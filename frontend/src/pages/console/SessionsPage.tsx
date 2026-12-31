@@ -579,11 +579,12 @@ export function SessionsPage() {
     );
   }
 
-  function renderRosterChips(session: SessionInfo) {
+  function renderRosterChips(session: SessionInfo, options?: { showFullBadge?: boolean }) {
     const status = resolveStatus(session);
     if (status === "past") return null;
     if (!sessionSignupsEnabled && !session.session_signups_enabled) return null;
 
+    const showFullBadge = options?.showFullBadge ?? true;
     const players = session.signed_up_players ?? [];
     const count = session.player_count ?? players.length;
     const max = session.max_players ?? null;
@@ -597,7 +598,6 @@ export function SessionsPage() {
       totalForBar > 0 && waitlistCount > 0
         ? Math.min(100 - signedPercent, Math.round((waitlistCount / totalForBar) * 1000) / 10)
         : 0;
-    const spotsLeft = max != null ? Math.max(0, max - count) : null;
     const isExpanded = Boolean(expandedRosters[session.uuid]);
     const showAdminPaymentStatus =
       isAdmin && Boolean(session.payments_enabled || (session.monzo_payments_enabled && Number(session.price ?? 0) > 0));
@@ -617,14 +617,9 @@ export function SessionsPage() {
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <Users className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
               <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                {max != null ? `${count}/${max}` : formatCount(count, "sign-up")}
+                {max != null ? `${count} / ${max} signed up` : formatCount(count, "sign-up")}
               </span>
-              {max != null && (
-                <span className="text-xs text-slate-500 dark:text-slate-400">
-                  spots (max {max})
-                </span>
-              )}
-              {isFull && <Badge tone="rose">Full</Badge>}
+              {showFullBadge && isFull && <Badge tone="rose">Full</Badge>}
               {waitlistCount > 0 && (
                 <Badge tone="amber">
                   <Hourglass className="h-3 w-3" />
@@ -649,55 +644,30 @@ export function SessionsPage() {
           </div>
 
           {max != null && max > 0 && (
-            <div className="space-y-1">
-              <div
-                className="flex h-2 w-full gap-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden"
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={max}
-                aria-valuenow={count}
-                aria-label={`${count} of ${max} spots filled${waitlistCount > 0 ? `, ${waitlistCount} on waitlist` : ""}`}
-              >
-                {signedPercent > 0 && (
-                  <div
-                    className={cn(
-                      "h-full transition-all",
-                      waitlistPercent > 0 ? "rounded-l-full" : "rounded-full",
-                      isFull ? "bg-rose-500 dark:bg-rose-400" : "bg-brand-600 dark:bg-brand-400"
-                    )}
-                    style={{ width: `${signedPercent}%` }}
-                  />
-                )}
-                {waitlistPercent > 0 && (
-                  <div
-                    className="h-full rounded-r-full bg-amber-500 dark:bg-amber-400 transition-all"
-                    style={{ width: `${waitlistPercent}%` }}
-                  />
-                )}
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                <span className="inline-flex items-center gap-1.5">
-                  <span
-                    className={cn(
-                      "inline-block h-1.5 w-1.5 rounded-full",
-                      isFull ? "bg-rose-500 dark:bg-rose-400" : "bg-brand-600 dark:bg-brand-400"
-                    )}
-                  />
-                  {count} / {max} signed up
-                </span>
-                {waitlistCount > 0 ? (
-                  <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300 font-medium">
-                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
-                    +{waitlistCount} waitlist
-                  </span>
-                ) : (
-                  <span>
-                    {spotsLeft === 0
-                      ? "No spots left"
-                      : `${spotsLeft} ${spotsLeft === 1 ? "spot" : "spots"} left`}
-                  </span>
-                )}
-              </div>
+            <div
+              className="flex h-2 w-full gap-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={max}
+              aria-valuenow={count}
+              aria-label={`${count} of ${max} spots filled${waitlistCount > 0 ? `, ${waitlistCount} on waitlist` : ""}`}
+            >
+              {signedPercent > 0 && (
+                <div
+                  className={cn(
+                    "h-full transition-all",
+                    waitlistPercent > 0 ? "rounded-l-full" : "rounded-full",
+                    isFull ? "bg-rose-500 dark:bg-rose-400" : "bg-brand-600 dark:bg-brand-400"
+                  )}
+                  style={{ width: `${signedPercent}%` }}
+                />
+              )}
+              {waitlistPercent > 0 && (
+                <div
+                  className="h-full rounded-r-full bg-amber-500 dark:bg-amber-400 transition-all"
+                  style={{ width: `${waitlistPercent}%` }}
+                />
+              )}
             </div>
           )}
         </button>
@@ -975,11 +945,13 @@ export function SessionsPage() {
                   {formattedTime}
                 </span>
               )}
-              <span className="inline-flex items-center gap-1.5">
-                <Users className="h-4 w-4 text-slate-400 dark:text-slate-500" />
-                {count}
-                {session.max_players ? ` / ${session.max_players}` : ""} signed up
-              </span>
+              {!sessionSignupsEnabled && !session.session_signups_enabled && (
+                <span className="inline-flex items-center gap-1.5">
+                  <Users className="h-4 w-4 text-slate-400 dark:text-slate-500" />
+                  {count}
+                  {session.max_players ? ` / ${session.max_players}` : ""} signed up
+                </span>
+              )}
             </div>
           </div>
 
@@ -1011,7 +983,7 @@ export function SessionsPage() {
           />
         )}
 
-        {renderRosterChips(session)}
+        {renderRosterChips(session, { showFullBadge: false })}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-2">
@@ -1099,7 +1071,7 @@ export function SessionsPage() {
             {viewerPayment?.status === "pending" && (
               <Badge tone="amber">
                 <Clock className="h-3 w-3" />
-                Payment pending
+                Requires payment
               </Badge>
             )}
           </div>
