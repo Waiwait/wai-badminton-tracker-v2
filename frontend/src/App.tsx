@@ -9,8 +9,8 @@ import { InvitePage } from "@/pages/auth/InvitePage";
 import { OnboardingPage } from "@/pages/auth/OnboardingPage";
 import { VerifyMagicLinkPage } from "@/pages/auth/VerifyMagicLinkPage";
 import { ConsoleLayout } from "@/pages/console/ConsoleLayout";
-import { PaymentsPage } from "@/pages/console/PaymentsPage";
-import { RosterPage } from "@/pages/console/RosterPage";
+import { MembersPage } from "@/pages/console/MembersPage";
+import { PlayerPage } from "@/pages/console/PlayerPage";
 import { SessionsPage } from "@/pages/console/SessionsPage";
 import { SettingsPage } from "@/pages/console/SettingsPage";
 import { LiveSessionPage } from "@/pages/live/LiveSessionPage";
@@ -41,7 +41,7 @@ function RequireClubAdmin({ children }: { children: ReactNode }) {
           Club admin access required
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Only club admins can manage roster, payments, or club settings.
+          Only club admins can manage members or club settings.
         </p>
         <Link to={`/c/${slug}/sessions`} className="block">
           <Button className="w-full">Back to sessions</Button>
@@ -102,22 +102,17 @@ export default function App() {
       >
         <Route index element={<Navigate to="sessions" replace />} />
         <Route path="sessions" element={<SessionsPage />} />
+        <Route path="player" element={<PlayerPage />} />
         <Route
-          path="roster"
+          path="members"
           element={
             <RequireClubAdmin>
-              <RosterPage />
+              <MembersPage />
             </RequireClubAdmin>
           }
         />
-        <Route
-          path="payments"
-          element={
-            <RequireClubAdmin>
-              <PaymentsPage />
-            </RequireClubAdmin>
-          }
-        />
+        <Route path="roster" element={<Navigate to="../members" replace />} />
+        <Route path="payments" element={<Navigate to="../members?tab=payments" replace />} />
         <Route
           path="settings"
           element={

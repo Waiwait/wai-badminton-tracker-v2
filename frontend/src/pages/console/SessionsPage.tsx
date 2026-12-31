@@ -341,7 +341,7 @@ export function SessionsPage() {
       if (updated.viewer_payment?.status === "pending") {
         setPaymentModalSession(updated);
       } else {
-        notify("Signed up! You're on the session roster.");
+        notify("Signed up! You're on the sign-ups list.");
       }
     },
     onError: (err) => {
@@ -374,7 +374,7 @@ export function SessionsPage() {
     onSuccess: (_, vars) => {
       invalidateSessions(vars.sessionUuid);
       queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
-      notify(`Removed ${vars.playerName} from session roster`);
+      notify(`Removed ${vars.playerName} from sign-ups`);
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.message : "Could not remove player", "error");
@@ -469,7 +469,7 @@ export function SessionsPage() {
             viewerPaid
               ? "You've already paid for this session. Ask a club admin to make changes."
               : isOpen
-                ? "Cancel your sign-up and remove yourself from this session roster"
+                ? "Cancel your sign-up and remove yourself from this session's sign-ups"
                 : "Sign-ups are closed. Ask a club admin to make changes."
           }
         >
@@ -526,17 +526,17 @@ export function SessionsPage() {
           type="button"
           onClick={() => toggleRosterExpanded(session.uuid)}
           aria-expanded={isExpanded}
-          aria-label={`Toggle signed-up players (${max != null ? `${count}/${max}` : `${count}`})`}
+          aria-label={`Toggle sign-ups (${max != null ? `${count}/${max}` : `${count}`})`}
           className="w-full px-3.5 py-2.5 text-left hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition-colors cursor-pointer space-y-2"
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <Users className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
               <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                {max != null ? `${count}/${max}` : `${count} signed up`}
+                {max != null ? `${count}/${max}` : formatCount(count, "sign-up")}
               </span>
               {max != null && (
-                <span className="text-xs text-slate-500 dark:text-slate-400">players</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">sign-ups</span>
               )}
               {isFull && <Badge tone="rose">Full</Badge>}
               {showAdminPaymentStatus && count > 0 && (
@@ -573,7 +573,7 @@ export function SessionsPage() {
           <div className="border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-surface">
             {players.length === 0 ? (
               <p className="px-4 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                No one has signed up yet.
+                No sign-ups yet.
               </p>
             ) : (
               <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -591,7 +591,12 @@ export function SessionsPage() {
                         <span className="w-5 text-right text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                           {idx + 1}.
                         </span>
-                        <PlayerChip name={player.name} gender={player.gender} compact />
+                        <PlayerChip
+                          name={player.name}
+                          gender={player.gender}
+                          skillTier={player.skill_tier}
+                          compact
+                        />
                         {isSelf && <Badge tone="brand">You</Badge>}
                       </div>
 
@@ -616,8 +621,8 @@ export function SessionsPage() {
                               })
                             }
                             disabled={removePlayerMutation.isPending}
-                            aria-label={`Remove ${player.name} from session`}
-                            title={`Remove ${player.name} from session roster`}
+                            aria-label={`Remove ${player.name} from sign-ups`}
+                            title={`Remove ${player.name} from sign-ups`}
                             className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
                           >
                             <X className="h-3.5 w-3.5" />
@@ -692,7 +697,7 @@ export function SessionsPage() {
               {!sessionSignupsEnabled && session.player_count !== undefined && (
                 <span className="inline-flex items-center gap-1.5 tabular-nums">
                   <Users className="h-4 w-4 text-slate-400 dark:text-slate-500" />
-                  {formatCount(session.player_count, "player")}
+                  {formatCount(session.player_count, "sign-up")}
                 </span>
               )}
               {session.match_count !== undefined && (
@@ -969,7 +974,7 @@ export function SessionsPage() {
             {formattedTime && <span>{formattedTime}</span>}
             {formattedPrice && <span>{formattedPrice}</span>}
             {session.player_count !== undefined && (
-              <span>{formatCount(session.player_count, "player")}</span>
+              <span>{formatCount(session.player_count, "sign-up")}</span>
             )}
             {session.match_count !== undefined && (
               <span>{formatCount(session.match_count, "match", "matches")}</span>
@@ -1096,12 +1101,12 @@ export function SessionsPage() {
             <Info className="h-4 w-4 mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
             <p>
               {isAdmin
-                ? "Link your account to a player profile in Roster & Members if you want to sign yourself up for sessions."
+                ? "Link your account to a player profile in Members if you want to sign yourself up for sessions."
                 : "Your account is not linked to a player profile yet. Ask a club admin to link your account so you can sign up for sessions."}
             </p>
           </div>
           {isAdmin && (
-            <Link to={`/c/${slug}/roster`} className="shrink-0">
+            <Link to={`/c/${slug}/members`} className="shrink-0">
               <Button size="sm" variant="secondary">
                 Link profile
               </Button>
@@ -1427,7 +1432,7 @@ export function SessionsPage() {
             />
             {sessionSignupsEnabled && (
               <Input
-                label="Max players (optional)"
+                label="Max sign-ups (optional)"
                 name="max_players"
                 type="number"
                 min={1}
@@ -1455,7 +1460,7 @@ export function SessionsPage() {
                   ? `Pre-filled from club default (${formatGbp(settings.default_session_price)}). Set to 0 for a free session.`
                   : monzoPaymentsEnabled
                     ? "Signed-up members will receive a Monzo.me link for this amount."
-                    : "Optional fee shown on the session card and Payments tab."
+                    : "Optional fee shown on the session card and under Members → Payments."
               }
             />
           )}
@@ -1555,7 +1560,7 @@ export function SessionsPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {sessionSignupsEnabled && (
                 <Input
-                  label="Max players (optional)"
+                  label="Max sign-ups (optional)"
                   name="edit_max_players"
                   type="number"
                   min={1}
@@ -1639,7 +1644,7 @@ export function SessionsPage() {
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                 {formatSessionDate(deletingSession.date)}
                 {deletingSession.player_count !== undefined &&
-                  ` · ${formatCount(deletingSession.player_count, "player")}`}
+                  ` · ${formatCount(deletingSession.player_count, "sign-up")}`}
                 {deletingSession.match_count !== undefined &&
                   ` · ${formatCount(deletingSession.match_count, "match", "matches")}`}
               </p>

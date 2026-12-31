@@ -117,7 +117,7 @@ export function SessionSummaryPage() {
                       </span>
                     </div>
 
-                    <PlayerChip name={row.name} gender={row.gender} />
+                    <PlayerChip name={row.name} gender={row.gender} skillTier={row.skill_tier} />
 
                     <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       {row.wins}W – {row.losses}L · {row.games} game{row.games === 1 ? "" : "s"}
@@ -150,7 +150,11 @@ export function SessionSummaryPage() {
                           #{row.rank}
                         </td>
                         <td className="px-4 py-3">
-                          <PlayerChip name={row.name} gender={row.gender} />
+                          <PlayerChip
+                            name={row.name}
+                            gender={row.gender}
+                            skillTier={row.skill_tier}
+                          />
                         </td>
                         <td className="px-3 py-3 text-right text-slate-600 dark:text-slate-300 tabular-nums">
                           {row.games}

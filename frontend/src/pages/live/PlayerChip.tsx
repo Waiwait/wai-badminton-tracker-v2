@@ -1,15 +1,24 @@
-import type { Gender } from "@/api/types";
+import type { Gender, SkillTier } from "@/api/types";
+import { SkillTierIndicator } from "@/components/SkillTierIndicator";
 import { cn } from "@/lib/utils";
 
 interface PlayerChipProps {
   name: string;
   gender: Gender;
   mu?: string | null;
+  skillTier?: SkillTier | null;
   compact?: boolean;
   className?: string;
 }
 
-export function PlayerChip({ name, gender, mu, compact = false, className }: PlayerChipProps) {
+export function PlayerChip({
+  name,
+  gender,
+  mu,
+  skillTier,
+  compact = false,
+  className,
+}: PlayerChipProps) {
   return (
     <span
       className={cn(
@@ -18,14 +27,15 @@ export function PlayerChip({ name, gender, mu, compact = false, className }: Pla
         className
       )}
     >
+      <SkillTierIndicator tier={skillTier} size="sm" />
+      <span className="font-medium text-slate-900 dark:text-slate-100 truncate">{name}</span>
       <span
         aria-hidden="true"
         className={cn(
-          "h-2 w-2 shrink-0 rounded-full",
+          "h-1.5 w-1.5 shrink-0 rounded-full",
           gender === "F" ? "bg-rose-400" : "bg-sky-400"
         )}
       />
-      <span className="font-medium text-slate-900 dark:text-slate-100 truncate">{name}</span>
       {mu !== null && mu !== undefined && (
         <span className="text-[11px] font-normal text-slate-400 dark:text-slate-400 tabular-nums shrink-0">
           {mu}

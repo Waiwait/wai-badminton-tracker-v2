@@ -136,7 +136,7 @@ export function RemoveInactivePlayersModal({
               No inactive players found
             </p>
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Everyone on the roster either attended a session on or after{" "}
+              Everyone in Members either attended a session on or after{" "}
               <span className="font-mono">{preview?.cutoff_date}</span> or was added within the
               past {INACTIVE_MONTHS} months.
             </p>
@@ -149,7 +149,7 @@ export function RemoveInactivePlayersModal({
                 Cutoff date: {preview?.cutoff_date}
               </p>
               <p className="text-amber-900/90 dark:text-amber-200/85">
-                Removing a player deletes their roster profile and also removes any linked
+                Removing a player deletes their member profile and also removes any linked
                 non-admin club account membership. Club admins and owners keep their account
                 access.
               </p>

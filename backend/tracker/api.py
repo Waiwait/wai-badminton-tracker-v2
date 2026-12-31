@@ -70,6 +70,7 @@ from .schemas import (
     PlayerCreateIn,
     PlayerImportErrorOut,
     PlayerOut,
+    PlayerProfileOut,
     PlayerUpdateIn,
     RegenerateQueueOut,
     RemoveInactivePlayersIn,
@@ -84,6 +85,7 @@ from .schemas import (
     SessionStateOut,
     SessionSummaryOut,
     SessionUpdateIn,
+    SkillTier,
     StartMatchIn,
     SwitchPlayersIn,
     SwitchPlayersOut,
@@ -91,9 +93,11 @@ from .schemas import (
 )
 from .services import (
     build_payment_report,
+    build_player_profile,
     build_session_state,
     build_session_summary,
     cancel_session_signup_service,
+    compute_club_skill_tiers,
     finish_match_service,
     generate_queue_candidates,
     get_club_today,
@@ -188,19 +192,20 @@ def _serialize_club_settings(club: Club, request=None) -> ClubSettingsOut:
     )
 
 
-def _serialize_player(player: Player) -> PlayerOut:
+def _serialize_player(player: Player, *, skill_tier: SkillTier | None = None) -> PlayerOut:
     return PlayerOut(
         id=player.id,
         name=player.name,
         gender=player.gender,  # type: ignore[arg-type]
         mu=player.mu,
         sigma=player.sigma,
+        skill_tier=skill_tier,
         account_id=player.account_id,
         verified=player.verified,
     )
 
 
-# ====================== CLUB SETTINGS & ROSTER ======================
+# ====================== CLUB SETTINGS & MEMBERS ======================
 
 
 @router.get("/clubs/{slug}/settings", auth=django_auth, response=ClubSettingsOut)
@@ -329,12 +334,13 @@ def list_club_players(
     unlinked: bool = False,
 ):
     club, _ = require_club_admin(request.user, slug)
+    skill_tiers = compute_club_skill_tiers(club.id)
     qs = Player.objects.filter(club=club).order_by("name")
     if q:
         qs = qs.filter(name__icontains=q.strip())
     if unlinked:
         qs = qs.filter(account__isnull=True)
-    return [_serialize_player(p) for p in qs]
+    return [_serialize_player(p, skill_tier=skill_tiers.get(p.id)) for p in qs]
 
 
 @router.post("/clubs/{slug}/players", auth=django_auth, response={201: PlayerOut})
@@ -356,7 +362,8 @@ def create_club_player(request, slug: str, payload: PlayerCreateIn):
     except IntegrityError as exc:
         raise HttpError(409, f"A player named '{name}' already exists in this club.") from exc
 
-    return Status(201, _serialize_player(player))
+    skill_tiers = compute_club_skill_tiers(club.id)
+    return Status(201, _serialize_player(player, skill_tier=skill_tiers.get(player.id)))
 
 
 def _normalize_import_gender(raw: str) -> Literal["M", "F"]:
@@ -475,12 +482,13 @@ def import_club_players(request, slug: str, payload: PlayerBulkImportIn):
                 affected.append(player)
                 affected_ids.add(player.id)
 
+    skill_tiers = compute_club_skill_tiers(club.id)
     return PlayerBulkImportOut(
         created=created,
         updated=updated,
         skipped=skipped,
         errors=errors,
-        players=[_serialize_player(p) for p in affected],
+        players=[_serialize_player(p, skill_tier=skill_tiers.get(p.id)) for p in affected],
     )
 
 
@@ -553,7 +561,8 @@ def update_club_player(request, slug: str, player_id: int, payload: PlayerUpdate
         except IntegrityError as exc:
             raise HttpError(409, "A player with that name already exists in this club.") from exc
 
-    return _serialize_player(player)
+    skill_tiers = compute_club_skill_tiers(club.id)
+    return _serialize_player(player, skill_tier=skill_tiers.get(player.id))
 
 
 @router.delete("/clubs/{slug}/players/{player_id}", auth=django_auth)
@@ -562,6 +571,40 @@ def delete_club_player(request, slug: str, player_id: int):
     player = get_object_or_404(Player, id=player_id, club=club)
     player.delete()
     return {"status": "ok"}
+
+
+@router.get("/clubs/{slug}/player-profile", auth=django_auth, response=PlayerProfileOut)
+def get_player_profile(
+    request,
+    slug: str,
+    player_id: int | None = None,
+    page: int = 1,
+    page_size: int = 10,
+):
+    """
+    Return rating history and paginated recent match history for the signed-in
+    member's linked player profile (or any club player when requested by an admin).
+    """
+    club, _ = require_club_member(request.user, slug)
+    admin = is_club_admin(request.user, club)
+    linked_player = Player.objects.filter(club=club, account=request.user).first()
+
+    if player_id is not None:
+        if not admin and (linked_player is None or player_id != linked_player.id):
+            raise HttpError(403, "Only club admins can view other players' profiles.")
+        target_player: Player | None = get_object_or_404(Player, id=player_id, club=club)
+    else:
+        target_player = linked_player
+
+    return build_player_profile(
+        club,
+        target_player,
+        is_admin=admin,
+        has_linked_player=linked_player is not None,
+        linked_player_id=linked_player.id if linked_player is not None else None,
+        page=page,
+        page_size=page_size,
+    )
 
 
 # ====================== SESSIONS ======================
@@ -629,7 +672,7 @@ def list_club_sessions(
         .first()
     )
 
-    # Only load full rosters for non-past sessions on this page; past sessions only need the viewer's own row
+    # Only load full sign-ups for non-past sessions on this page; past sessions only need the viewer's own row
     non_past_ids: list[int] = []
     past_ids: list[int] = []
     for s in page_sessions:
@@ -638,14 +681,16 @@ def list_club_sessions(
         else:
             non_past_ids.append(s.id)
 
-    roster_by_session: dict[int, list[PlayerSession]] = defaultdict(list)
+    signups_by_session: dict[int, list[PlayerSession]] = defaultdict(list)
+    skill_tiers: dict[int, SkillTier] | None = None
     if non_past_ids:
+        skill_tiers = compute_club_skill_tiers(club.id)
         for ps in (
             PlayerSession.objects.filter(session_id__in=non_past_ids)
             .select_related("player")
             .order_by("player__name")
         ):
-            roster_by_session[ps.session_id].append(ps)
+            signups_by_session[ps.session_id].append(ps)
 
     viewer_past_ps_by_session: dict[int, PlayerSession] = {}
     if past_ids and viewer_player_id is not None:
@@ -657,15 +702,16 @@ def list_club_sessions(
 
     items: list[SessionOut] = []
     for s in page_sessions:
-        if s.id in roster_by_session or s.id in non_past_ids:
+        if s.id in signups_by_session or s.id in non_past_ids:
             items.append(
                 serialize_session(
                     s,
                     viewer_player_id=viewer_player_id,
                     is_admin=admin,
                     club_today=club_today,
-                    prefetched_player_sessions=roster_by_session.get(s.id, []),
+                    prefetched_player_sessions=signups_by_session.get(s.id, []),
                     include_roster=True,
+                    skill_tiers=skill_tiers,
                 )
             )
         else:
@@ -697,8 +743,10 @@ def list_club_sessions(
     response=list[SessionSignedUpPlayerOut],
 )
 def get_session_roster(request, session_uuid: UUID):
+    """Return the signed-up players for a session."""
     session, _ = require_session_member(request.user, session_uuid)
     admin = is_club_admin(request.user, session.club)
+    skill_tiers = compute_club_skill_tiers(session.club_id)
     player_sessions = (
         PlayerSession.objects.filter(session=session)
         .select_related("player")
@@ -709,6 +757,7 @@ def get_session_roster(request, session_uuid: UUID):
             player_id=ps.player_id,
             name=ps.player.name,
             gender=ps.player.gender,  # type: ignore[arg-type]
+            skill_tier=skill_tiers.get(ps.player_id),
             player_session_id=ps.id if admin else None,
             paid=ps.paid if admin else None,
             payment_method=ps.payment_method if admin else None,  # type: ignore[arg-type]
@@ -896,6 +945,7 @@ def add_players_to_session(request, session_uuid: UUID, payload: AddSessionPlaye
         raise HttpError(404, "One or more players were not found in this club.")
 
     auto_paid = not session.payments_enabled
+    skill_tiers = compute_club_skill_tiers(session.club_id)
     results: list[SessionPlayerOut] = []
     with transaction.atomic():
         for player in club_players:
@@ -920,6 +970,7 @@ def add_players_to_session(request, session_uuid: UUID, payload: AddSessionPlaye
                     name=player.name,
                     gender=player.gender,  # type: ignore[arg-type]
                     mu=player.mu,
+                    skill_tier=skill_tiers.get(player.id),
                     games_played=ps.games_played,
                     games_skipped=ps.games_skipped,
                     pause=ps.pause,
@@ -951,12 +1002,14 @@ def set_player_pause(request, session_uuid: UUID, player_id: int, payload: Pause
     ps.pause = payload.pause
     ps.save(update_fields=["pause"])
 
+    skill_tiers = compute_club_skill_tiers(session.club_id)
     return SessionPlayerOut(
         player_session_id=ps.id,
         player_id=ps.player_id,
         name=ps.player.name,
         gender=ps.player.gender,  # type: ignore[arg-type]
         mu=ps.player.mu,
+        skill_tier=skill_tiers.get(ps.player_id),
         games_played=ps.games_played,
         games_skipped=ps.games_skipped,
         pause=ps.pause,
@@ -1122,6 +1175,7 @@ def create_pair(request, session_uuid: UUID, payload: PairCreateIn):
                 player_session=p1_s,
                 gender=payload.required_gender,
             )
+            skill_tiers = compute_club_skill_tiers(session.club_id)
             return Status(
                 201,
                 PairOut(
@@ -1130,6 +1184,7 @@ def create_pair(request, session_uuid: UUID, payload: PairCreateIn):
                     player1_session_id=p1_s.id,
                     player1_name=p1_s.player.name,
                     player1_gender=p1_s.player.gender,  # type: ignore[arg-type]
+                    player1_skill_tier=skill_tiers.get(p1_s.player_id),
                     required_gender=gpair.gender,  # type: ignore[arg-type]
                 ),
             )
@@ -1149,6 +1204,7 @@ def create_pair(request, session_uuid: UUID, payload: PairCreateIn):
             raise HttpError(409, f"{p2_s.player.name} is already paired in this session.")
 
         pair = Pair.objects.create(session=session, player1_session=p1_s, player2_session=p2_s)
+        skill_tiers = compute_club_skill_tiers(session.club_id)
         return Status(
             201,
             PairOut(
@@ -1157,9 +1213,11 @@ def create_pair(request, session_uuid: UUID, payload: PairCreateIn):
                 player1_session_id=p1_s.id,
                 player1_name=p1_s.player.name,
                 player1_gender=p1_s.player.gender,  # type: ignore[arg-type]
+                player1_skill_tier=skill_tiers.get(p1_s.player_id),
                 player2_session_id=p2_s.id,
                 player2_name=p2_s.player.name,
                 player2_gender=p2_s.player.gender,  # type: ignore[arg-type]
+                player2_skill_tier=skill_tiers.get(p2_s.player_id),
             ),
         )
 

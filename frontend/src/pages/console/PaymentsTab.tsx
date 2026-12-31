@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronLeft, ChevronRight, CreditCard, Settings } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { getClubPayments, togglePayment } from "@/api/tracker";
 import type { PaymentReport } from "@/api/types";
+import { SkillTierIndicator } from "@/components/SkillTierIndicator";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
@@ -25,8 +26,11 @@ function formatDayShort(isoDate: string): string {
   return parsed.toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
 
-export function PaymentsPage() {
-  const { slug = "" } = useParams<{ slug: string }>();
+interface PaymentsTabProps {
+  slug: string;
+}
+
+export function PaymentsTab({ slug }: PaymentsTabProps) {
   const queryClient = useQueryClient();
   const { notify } = useToast();
   const { getMembership } = useAuth();
@@ -115,9 +119,9 @@ export function PaymentsPage() {
           <CreditCard className="h-5 w-5" />
         </div>
         <div className="space-y-1">
-          <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
             Session payments are turned off
-          </h1>
+          </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Turn on Future sessions &amp; sign-ups and Session payments in Club Settings to track
             attendance fees here.
@@ -136,31 +140,22 @@ export function PaymentsPage() {
   const totalUnpaid = (report?.players ?? []).reduce((sum, p) => sum + p.unpaid_sessions, 0);
 
   return (
-    <div className="space-y-6">
+    <section className="space-y-4">
+      {/* Month selector, summary badges & unpaid filter */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Payments</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Track monthly session attendance and mark player payments in one tap.
-          </p>
-        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <Button variant="secondary" size="sm" onClick={goPrevMonth} aria-label="Previous month">
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <span className="min-w-36 text-center text-sm font-semibold text-slate-800 dark:text-slate-200">
+              {formatMonthLabel(year, month)}
+            </span>
+            <Button variant="secondary" size="sm" onClick={goNextMonth} aria-label="Next month">
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
 
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={goPrevMonth} aria-label="Previous month">
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <span className="min-w-36 text-center text-sm font-semibold text-slate-800 dark:text-slate-200">
-            {formatMonthLabel(year, month)}
-          </span>
-          <Button variant="secondary" size="sm" onClick={goNextMonth} aria-label="Next month">
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-        </div>
-      </div>
-
-      {/* Filter bar & summary */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
           <Badge tone="neutral">{report?.sessions.length ?? 0} sessions</Badge>
           {totalUnpaid > 0 ? (
             <Badge tone="amber">{totalUnpaid} unpaid</Badge>
@@ -192,7 +187,7 @@ export function PaymentsPage() {
               {unpaidOnly ? "No unpaid sessions this month" : "No attended sessions this month"}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Players appear automatically once they sign up for a priced session or complete at
+              Members appear automatically once they sign up for a priced session or complete at
               least one game.
             </p>
           </div>
@@ -202,7 +197,7 @@ export function PaymentsPage() {
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 text-xs font-semibold text-slate-500 dark:text-slate-400">
                   <th className="sticky left-0 z-10 bg-slate-50 dark:bg-slate-900 px-4 py-3 text-left min-w-44">
-                    Player
+                    Member
                   </th>
                   {report.sessions.map((s) => {
                     const priceLabel =
@@ -232,7 +227,10 @@ export function PaymentsPage() {
                     className="group hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors"
                   >
                     <td className="sticky left-0 z-10 bg-white dark:bg-surface group-hover:bg-slate-50/60 dark:group-hover:bg-slate-800/40 px-4 py-3 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap transition-colors">
-                      {row.name}
+                      <span className="inline-flex items-center gap-2">
+                        <SkillTierIndicator tier={row.skill_tier} size="sm" />
+                        <span>{row.name}</span>
+                      </span>
                     </td>
 
                     {row.cells.map((cell) => {
@@ -309,6 +307,6 @@ export function PaymentsPage() {
           </div>
         )}
       </div>
-    </div>
+    </section>
   );
 }

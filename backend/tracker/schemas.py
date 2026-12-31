@@ -5,7 +5,9 @@ from uuid import UUID
 
 from ninja import Schema
 
-# ---- Club Settings & Roster ----
+# ---- Club Settings & Members ----
+
+SkillTier = Literal["black_diamond", "black", "red", "blue", "green"]
 
 
 class ClubSettingsOut(Schema):
@@ -95,6 +97,7 @@ class PlayerOut(Schema):
     gender: Literal["M", "F"]
     mu: Decimal | None = None
     sigma: Decimal | None = None
+    skill_tier: SkillTier | None = None
     account_id: int | None = None
     verified: bool = False
 
@@ -188,6 +191,7 @@ class SessionSignedUpPlayerOut(Schema):
     player_id: int
     name: str
     gender: Literal["M", "F"]
+    skill_tier: SkillTier | None = None
     player_session_id: int | None = None
     paid: bool | None = None
     payment_method: Literal["", "manual", "monzo"] | None = None
@@ -275,6 +279,7 @@ class PlayerBriefOut(Schema):
     name: str
     gender: Literal["M", "F"]
     mu: Decimal | None = None
+    skill_tier: SkillTier | None = None
 
 
 class SessionPlayerOut(Schema):
@@ -283,6 +288,7 @@ class SessionPlayerOut(Schema):
     name: str
     gender: Literal["M", "F"]
     mu: Decimal | None = None
+    skill_tier: SkillTier | None = None
     games_played: int
     games_skipped: int
     pause: bool
@@ -319,9 +325,11 @@ class PairOut(Schema):
     player1_session_id: int
     player1_name: str
     player1_gender: Literal["M", "F"]
+    player1_skill_tier: SkillTier | None = None
     player2_session_id: int | None = None
     player2_name: str | None = None
     player2_gender: Literal["M", "F"] | None = None
+    player2_skill_tier: SkillTier | None = None
     required_gender: Literal["M", "F"] | None = None
 
 
@@ -408,7 +416,7 @@ class RegenerateQueueOut(Schema):
     top_match: UpcomingMatchOut | None = None
 
 
-# ---- Summary & Payments ----
+# ---- Summary, Payments & Player Profile ----
 
 
 class PlayerSummaryRowOut(Schema):
@@ -416,6 +424,7 @@ class PlayerSummaryRowOut(Schema):
     player_id: int
     name: str
     gender: Literal["M", "F"]
+    skill_tier: SkillTier | None = None
     games: int
     wins: int
     losses: int
@@ -448,6 +457,7 @@ class PaymentCellOut(Schema):
 class PaymentPlayerRowOut(Schema):
     player_id: int
     name: str
+    skill_tier: SkillTier | None = None
     sessions_attended: int
     unpaid_sessions: int
     cells: list[PaymentCellOut]
@@ -466,3 +476,71 @@ class TogglePaymentOut(Schema):
     paid: bool
     payment_method: Literal["", "manual", "monzo"] = ""
     paid_at: datetime | None = None
+
+
+class PlayerProfileSummaryOut(Schema):
+    id: int
+    name: str
+    gender: Literal["M", "F"]
+    mu: Decimal
+    sigma: Decimal
+    skill_tier: SkillTier
+    games_played: int
+    wins: int
+    losses: int
+    win_rate: float
+    recent_mu_delta: Decimal | None = None
+
+
+class RatingHistoryPointOut(Schema):
+    match_id: int
+    session_id: int
+    session_uuid: UUID
+    session_date: date
+    session_venue: str
+    played_at: datetime
+    mu_before: Decimal
+    mu_after: Decimal
+    mu_delta: Decimal
+    won: bool | None = None
+
+
+class PlayerMatchHistoryItemOut(Schema):
+    match_id: int
+    session_id: int
+    session_uuid: UUID
+    session_date: date
+    session_venue: str
+    court_number: int
+    started_at: datetime
+    finished_at: datetime | None = None
+    cancelled: bool
+    player_team: Literal[1, 2]
+    outcome: Literal["win", "loss", "draw", "cancelled"]
+    team1: list[PlayerBriefOut]
+    team2: list[PlayerBriefOut]
+    team1_score: int
+    team2_score: int
+    mu_before: Decimal | None = None
+    mu_after: Decimal | None = None
+    mu_delta: Decimal | None = None
+
+
+class PlayerMatchHistoryPageOut(Schema):
+    items: list[PlayerMatchHistoryItemOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_previous: bool
+
+
+class PlayerProfileOut(Schema):
+    club_slug: str
+    is_admin: bool
+    has_linked_player: bool
+    linked_player_id: int | None = None
+    player: PlayerProfileSummaryOut | None = None
+    rating_history: list[RatingHistoryPointOut] = []
+    matches: PlayerMatchHistoryPageOut

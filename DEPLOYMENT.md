@@ -97,7 +97,7 @@ Once the deploy shows **Live**, open `https://<your-service>.onrender.com`:
 
 1. **Sign in** at `/login` using **Continue with Google** or **passwordless email** (magic link + 6-digit code — accounts are created automatically on first sign-in, with no passwords).
 2. **Create your club** on the `/onboarding` screen (sets your club name, join code/slug, and max courts).
-3. **Add players** in **Roster**, tune weights in **Settings**, and click **Start session** in **Sessions** to launch the **Live Board** (`/s/<uuid>`).
+3. **Add players** in **Members**, tune weights in **Settings**, and click **Start session** in **Sessions** to launch the **Live Board** (`/s/<uuid>`).
 4. **Share the Live Board link** (`/s/<uuid>`) with players — anyone with the link can view live courts, timers, and the queue read-only without logging in.
 5. **Internal Django Admin** (for platform-level debugging) is available at `/admin/` using `DJANGO_SUPERUSER_EMAIL` and `DJANGO_SUPERUSER_PASSWORD`, and interactive API docs live at `/api/docs`.
 

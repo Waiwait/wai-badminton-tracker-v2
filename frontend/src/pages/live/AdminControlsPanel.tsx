@@ -204,7 +204,7 @@ export function AdminControlsPanel({
                 <p className="rounded-xl bg-slate-50 dark:bg-slate-900/60 px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
                   {state.paused_players.length > 0
                     ? "No players waiting yet. Resume signed-up players below as they arrive."
-                    : "No waiting players. Check in members from your roster."}
+                    : "No waiting players. Check in members from your club."}
                 </p>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800 max-h-80 overflow-y-auto">
@@ -213,7 +213,12 @@ export function AdminControlsPanel({
                       key={p.player_session_id}
                       className="flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                     >
-                      <PlayerChip name={p.name} gender={p.gender} mu={p.mu} />
+                      <PlayerChip
+                        name={p.name}
+                        gender={p.gender}
+                        mu={p.mu}
+                        skillTier={p.skill_tier}
+                      />
                       <div className="flex items-center gap-2 shrink-0">
                         <span
                           className="text-xs text-slate-400 dark:text-slate-500 tabular-nums"
@@ -254,6 +259,7 @@ export function AdminControlsPanel({
                       <PlayerChip
                         name={p.name}
                         gender={p.gender}
+                        skillTier={p.skill_tier}
                         className="opacity-70"
                       />
                       <button
@@ -333,6 +339,7 @@ export function AdminControlsPanel({
                       <PlayerChip
                         name={pair.player1_name}
                         gender={pair.player1_gender}
+                        skillTier={pair.player1_skill_tier}
                         compact
                       />
                       <span className="text-slate-400 dark:text-slate-500">&amp;</span>
@@ -340,6 +347,7 @@ export function AdminControlsPanel({
                         <PlayerChip
                           name={pair.player2_name}
                           gender={pair.player2_gender}
+                          skillTier={pair.player2_skill_tier}
                           compact
                         />
                       ) : (

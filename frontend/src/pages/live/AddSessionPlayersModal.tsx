@@ -125,7 +125,7 @@ export function AddSessionPlayersModal({
                 : "text-slate-600 dark:text-slate-400 dark:hover:text-slate-200"
             )}
           >
-            From roster ({available.length})
+            From members ({available.length})
           </button>
           <button
             type="button"
@@ -150,7 +150,7 @@ export function AddSessionPlayersModal({
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search roster..."
+                  placeholder="Search members..."
                   className="h-9 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-9 pr-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none"
                 />
               </div>
@@ -164,13 +164,13 @@ export function AddSessionPlayersModal({
             <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
               {isLoading ? (
                 <div className="p-4 text-center text-xs text-slate-400 dark:text-slate-500">
-                  Loading roster...
+                  Loading members...
                 </div>
               ) : filtered.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
                   {available.length === 0
-                    ? "Everyone in the club roster is already checked in."
-                    : "No matching players."}
+                    ? "All club members are already checked in."
+                    : "No matching members."}
                 </div>
               ) : (
                 filtered.map((p) => {
@@ -187,7 +187,12 @@ export function AddSessionPlayersModal({
                           : "hover:bg-slate-50 dark:hover:bg-slate-800/60"
                       )}
                     >
-                      <PlayerChip name={p.name} gender={p.gender} mu={p.mu} />
+                      <PlayerChip
+                        name={p.name}
+                        gender={p.gender}
+                        mu={p.mu}
+                        skillTier={p.skill_tier}
+                      />
                       <span
                         className={cn(
                           "flex h-5 w-5 items-center justify-center rounded-md border transition-colors",

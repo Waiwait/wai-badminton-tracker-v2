@@ -222,6 +222,12 @@ class Match(models.Model):
                 name="unique_active_match_per_court",
             ),
         ]
+        indexes = [
+            models.Index(
+                fields=["finished", "-finished_at", "-id"],
+                name="tracker_match_fin_idx",
+            ),
+        ]
         ordering = ["-id"]
 
     def save(self, *args, **kwargs):
@@ -271,6 +277,34 @@ class MatchParticipant(models.Model):
         Player,
         on_delete=models.CASCADE,
         related_name="match_participations",
+    )
+    mu_before = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Player mu immediately before this match was rated.",
+    )
+    sigma_before = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Player sigma immediately before this match was rated.",
+    )
+    mu_after = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Player mu immediately after this match was rated.",
+    )
+    sigma_after = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Player sigma immediately after this match was rated.",
     )
 
     class Meta:

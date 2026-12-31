@@ -2,11 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import {
   CalendarDays,
   ChevronDown,
-  CreditCard,
   LogOut,
   PlusCircle,
   Settings,
   Shield,
+  User,
   Users,
 } from "lucide-react";
 import { Link, NavLink, Outlet, useNavigate, useParams } from "react-router-dom";
@@ -73,7 +73,6 @@ export function ConsoleLayout() {
     );
   }
 
-  const paymentsEnabled = Boolean(currentMembership.club.payments_enabled);
   const switchableClubs = approvedClubs.filter(
     (m) => !m.club.is_admin_club || m.club.slug === slug
   );
@@ -82,17 +81,18 @@ export function ConsoleLayout() {
     ? [
         { to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 },
         {
-          to: `/c/${slug}/roster`,
-          label: "Roster",
+          to: `/c/${slug}/members`,
+          label: "Members",
           icon: Users,
           badge: pendingMemberships.length,
         },
-        ...(paymentsEnabled
-          ? [{ to: `/c/${slug}/payments`, label: "Payments", icon: CreditCard, badge: 0 }]
-          : []),
+        { to: `/c/${slug}/player`, label: "Player", icon: User, badge: 0 },
         { to: `/c/${slug}/settings`, label: "Settings", icon: Settings, badge: 0 },
       ]
-    : [{ to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 }];
+    : [
+        { to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 },
+        { to: `/c/${slug}/player`, label: "Player", icon: User, badge: 0 },
+      ];
 
   return (
     <div className="min-h-screen bg-canvas flex flex-col md:flex-row">
@@ -252,7 +252,11 @@ export function ConsoleLayout() {
           aria-label="Mobile club navigation"
           className={cn(
             "md:hidden fixed bottom-0 inset-x-0 z-30 grid border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-surface/95 backdrop-blur",
-            navItems.length === 4 ? "grid-cols-4" : "grid-cols-3"
+            navItems.length === 4
+              ? "grid-cols-4"
+              : navItems.length === 3
+                ? "grid-cols-3"
+                : "grid-cols-2"
           )}
         >
           {navItems.map(({ to, label, icon: Icon, badge }) => (

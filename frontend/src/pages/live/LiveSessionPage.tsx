@@ -34,6 +34,7 @@ import {
 import type { Court, SessionInfo, SessionState, UpcomingMatch } from "@/api/types";
 import { SessionPaymentBanner } from "@/components/SessionPaymentBanner";
 import { SessionPaymentModal } from "@/components/SessionPaymentModal";
+import { SkillTierIndicator } from "@/components/SkillTierIndicator";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
@@ -183,7 +184,7 @@ export function LiveSessionPage() {
         setPaymentModalFallback(updated);
         setPaymentModalOpen(true);
       } else {
-        notify("Signed up! You're on the session roster.");
+        notify("Signed up! You're on the sign-ups list.");
       }
     },
     onError: (err) =>
@@ -376,8 +377,7 @@ export function LiveSessionPage() {
               </p>
               <p className="text-xs text-sky-800/80 dark:text-sky-200/80">
                 {playerCount}
-                {session.max_players ? ` / ${session.max_players}` : ""} signed up onto the session
-                roster.
+                {session.max_players ? ` / ${session.max_players}` : ""} sign-ups for this session.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -556,6 +556,7 @@ export function LiveSessionPage() {
                                     name={p.name}
                                     gender={p.gender}
                                     mu={isAdmin ? p.mu : null}
+                                    skillTier={p.skill_tier}
                                     compact
                                     className="w-full"
                                   />
@@ -571,6 +572,7 @@ export function LiveSessionPage() {
                                     name={p.name}
                                     gender={p.gender}
                                     mu={isAdmin ? p.mu : null}
+                                    skillTier={p.skill_tier}
                                     compact
                                     className="w-full justify-end"
                                   />
@@ -676,11 +678,19 @@ export function LiveSessionPage() {
                       <div className="flex-1 flex flex-wrap items-center justify-between sm:justify-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
                         <span
                           className={cn(
-                            "flex items-center gap-1.5",
+                            "flex flex-wrap items-center gap-1.5",
                             item.winner_team === 1 && "font-semibold text-slate-900 dark:text-slate-100"
                           )}
                         >
-                          {item.team1.map((p) => p.name).join(" & ")}
+                          {item.team1.map((p, idx) => (
+                            <span key={p.id} className="inline-flex items-center gap-1.5">
+                              {idx > 0 && (
+                                <span className="text-slate-400 dark:text-slate-500">&amp;</span>
+                              )}
+                              <SkillTierIndicator tier={p.skill_tier} size="sm" />
+                              <span>{p.name}</span>
+                            </span>
+                          ))}
                         </span>
 
                         <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
@@ -689,11 +699,19 @@ export function LiveSessionPage() {
 
                         <span
                           className={cn(
-                            "flex items-center gap-1.5",
+                            "flex flex-wrap items-center gap-1.5",
                             item.winner_team === 2 && "font-semibold text-slate-900 dark:text-slate-100"
                           )}
                         >
-                          {item.team2.map((p) => p.name).join(" & ")}
+                          {item.team2.map((p, idx) => (
+                            <span key={p.id} className="inline-flex items-center gap-1.5">
+                              {idx > 0 && (
+                                <span className="text-slate-400 dark:text-slate-500">&amp;</span>
+                              )}
+                              <SkillTierIndicator tier={p.skill_tier} size="sm" />
+                              <span>{p.name}</span>
+                            </span>
+                          ))}
                         </span>
                       </div>
                     </div>
@@ -731,7 +749,7 @@ export function LiveSessionPage() {
             </aside>
           )}
 
-          {/* Non-admin waiting / signed-up roster */}
+          {/* Non-admin waiting / sign-ups list */}
           {!isAdmin && (
             <section
               className={cn(
@@ -740,30 +758,32 @@ export function LiveSessionPage() {
               )}
             >
               {(() => {
-                const upcomingRoster = session.signed_up_players ?? [];
+                const upcomingSignups = session.signed_up_players ?? [];
                 const displayPlayers =
                   sessionStatus === "upcoming"
-                    ? upcomingRoster.map((p) => ({
+                    ? upcomingSignups.map((p) => ({
                         key: p.player_id,
                         name: p.name,
                         gender: p.gender,
+                        skillTier: p.skill_tier,
                       }))
                     : state.waiting_players.map((p) => ({
                         key: p.player_session_id,
                         name: p.name,
                         gender: p.gender,
+                        skillTier: p.skill_tier,
                       }));
                 return (
                   <>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                       {sessionStatus === "upcoming"
-                        ? `Signed-up roster (${displayPlayers.length})`
+                        ? `Sign ups (${displayPlayers.length})`
                         : `Waiting players (${displayPlayers.length})`}
                     </h2>
                     {displayPlayers.length === 0 ? (
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {sessionStatus === "upcoming"
-                          ? "No players have signed up yet."
+                          ? "No sign-ups yet."
                           : "No players waiting right now."}
                       </p>
                     ) : (
@@ -773,7 +793,12 @@ export function LiveSessionPage() {
                             key={p.key}
                             className="rounded-xl bg-slate-50 dark:bg-slate-900/75 border border-slate-100 dark:border-slate-800 px-3 py-1.5"
                           >
-                            <PlayerChip name={p.name} gender={p.gender} compact />
+                            <PlayerChip
+                              name={p.name}
+                              gender={p.gender}
+                              skillTier={p.skillTier}
+                              compact
+                            />
                           </span>
                         ))}
                       </div>
