@@ -88,11 +88,11 @@ def compute_skill_tiers_from_pairs(
     Compute opaque club-relative skill tiers from ``(player_id, mu)`` pairs.
 
     Thresholds are cumulative from the top of the club:
-    - Top 5%  -> ``black_diamond``
-    - Top 10% -> ``black``
-    - Next 20% (top 30%) -> ``red``
-    - Next 30% (top 60%) -> ``blue``
-    - Remainder -> ``green``
+    - Top 5% -> ``black_diamond``
+    - Next 10% (top 15%) -> ``black``
+    - Next 20% (top 35%) -> ``red``
+    - Next 30% (top 65%) -> ``blue``
+    - Remainder (bottom 35%) -> ``green``
 
     Tied ``mu`` values share the inclusive bottom-of-tie rank so equal ratings
     receive the same tier and unrated clubs don't artificially inflate tiers.
@@ -113,11 +113,11 @@ def compute_skill_tiers_from_pairs(
         scaled = cumulative * 100
         if scaled <= 5 * total:
             tier: SkillTier = "black_diamond"
-        elif scaled <= 10 * total:
+        elif scaled <= 15 * total:
             tier = "black"
-        elif scaled <= 30 * total:
+        elif scaled <= 35 * total:
             tier = "red"
-        elif scaled <= 60 * total:
+        elif scaled <= 65 * total:
             tier = "blue"
         else:
             tier = "green"
@@ -130,7 +130,7 @@ def compute_club_skill_tiers(club_id: int) -> dict[int, SkillTier]:
     """
     Return a ``player_id -> SkillTier`` mapping across all active members of a club.
 
-    Applies the same hidden +4.00 adjustment for female players used in matchmaking
+    Applies the same hidden +6.00 adjustment for female players used in matchmaking
     so club-relative skill tiers reflect comparable playing skill across genders
     without changing stored OpenSkill ratings.
     """
