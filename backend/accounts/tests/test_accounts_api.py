@@ -1182,3 +1182,15 @@ def test_seeded_admins_club_grants_club_creator_access_via_invite(client, settin
     assert created_club.status_code == 201
     assert created_club.json()["slug"] == "organiser-club"
 
+
+
+@pytest.mark.django_db
+def test_superuser_created_directly_sees_admins_club(client):
+    account = Account.objects.create_superuser(email="root@test.com", password="StrongPassword123!")
+    client.force_login(account)
+    resp = client.get("/api/accounts/me")
+    assert resp.status_code == 200
+    items = resp.json()["memberships"]
+    admins = [m for m in items if m["club"]["slug"] == "admins"]
+    assert admins, items
+    assert admins[0]["role"] == "owner"
