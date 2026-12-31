@@ -31,8 +31,9 @@ import {
   startMatchOnCourt,
   updateClubSession,
 } from "@/api/tracker";
-import type { Court, UpcomingMatch } from "@/api/types";
+import type { Court, SessionInfo, SessionState, UpcomingMatch } from "@/api/types";
 import { SessionPaymentBanner } from "@/components/SessionPaymentBanner";
+import { SessionPaymentModal } from "@/components/SessionPaymentModal";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
@@ -55,6 +56,8 @@ export function LiveSessionPage() {
   const [adminPanelTab, setAdminPanelTab] = useState<"players" | "pairs" | "swap">("players");
   const [scoringCourt, setScoringCourt] = useState<Court | null>(null);
   const [checkInOpen, setCheckInOpen] = useState(false);
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [paymentModalFallback, setPaymentModalFallback] = useState<SessionInfo | null>(null);
 
   const queryKey = ["session", uuid, "state"];
 
@@ -68,7 +71,11 @@ export function LiveSessionPage() {
     queryKey,
     queryFn: () => getSessionState(uuid),
     enabled: Boolean(uuid),
-    refetchInterval: (query) => (query.state.data?.session.active ? 8_000 : false),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (data?.session.viewer_payment?.status === "pending") return 5_000;
+      return data?.session.active ? 8_000 : false;
+    },
     refetchIntervalInBackground: false,
   });
 
@@ -166,14 +173,18 @@ export function LiveSessionPage() {
   const signUpMutation = useMutation({
     mutationFn: () => signUpForSession(uuid),
     onSuccess: (updated) => {
+      queryClient.setQueryData<SessionState>(queryKey, (prev) =>
+        prev ? { ...prev, session: updated } : prev
+      );
       invalidate();
       queryClient.invalidateQueries({ queryKey: ["club", updated.club_slug, "sessions"] });
       queryClient.invalidateQueries({ queryKey: ["club", updated.club_slug, "payments"] });
-      notify(
-        updated.viewer_payment?.status === "pending"
-          ? "Signed up! Use the Monzo.me link below to pay."
-          : "Signed up! You're on the session roster."
-      );
+      if (updated.viewer_payment?.status === "pending") {
+        setPaymentModalFallback(updated);
+        setPaymentModalOpen(true);
+      } else {
+        notify("Signed up! You're on the session roster.");
+      }
     },
     onError: (err) =>
       notify(err instanceof ApiError ? err.message : "Could not sign up", "error"),
@@ -182,6 +193,9 @@ export function LiveSessionPage() {
   const cancelSignUpMutation = useMutation({
     mutationFn: () => cancelSessionSignup(uuid),
     onSuccess: (updated) => {
+      queryClient.setQueryData<SessionState>(queryKey, (prev) =>
+        prev ? { ...prev, session: updated } : prev
+      );
       invalidate();
       queryClient.invalidateQueries({ queryKey: ["club", updated.club_slug, "sessions"] });
       queryClient.invalidateQueries({ queryKey: ["club", updated.club_slug, "payments"] });
@@ -844,6 +858,13 @@ export function LiveSessionPage() {
           existingPlayerIds={existingSessionPlayerIds}
         />
       )}
+
+      <SessionPaymentModal
+        session={paymentModalOpen ? (session.viewer_payment ? session : paymentModalFallback) : null}
+        onClose={() => setPaymentModalOpen(false)}
+        onRefresh={() => refetch()}
+        refreshing={isFetching}
+      />
     </div>
   );
 }

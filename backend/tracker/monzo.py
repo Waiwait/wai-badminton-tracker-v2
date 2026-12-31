@@ -32,9 +32,30 @@ PAYMENT_REF_PREFIX = "BMT"
 PAYMENT_REF_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 PAYMENT_REF_LENGTH = 6
 PAYMENT_REF_EXTRACT_RE = re.compile(
-    r"(?<![A-Za-z0-9])BMT[-\s]?([ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6})(?![A-Za-z0-9])",
+    r"BMT[-\s_]?([A-Z0-9]{6})(?![A-Z0-9])",
     re.IGNORECASE,
 )
+
+# Technical transaction fields that never hold a user payment reference
+_IGNORED_PAYLOAD_KEYS = frozenset(
+    {
+        "id",
+        "account_id",
+        "user_id",
+        "created",
+        "updated",
+        "settled",
+        "currency",
+        "local_currency",
+        "scheme",
+        "category",
+        "decline_reason",
+        "dedupe_id",
+        "originator",
+    }
+)
+
+SUPPORTED_WEBHOOK_EVENT_TYPES = frozenset({"transaction.created", "transaction.updated"})
 
 MAX_PRICE = Decimal("9999.99")
 MIN_PRICE = Decimal("0.00")
@@ -157,15 +178,54 @@ def extract_payment_references(*texts: str) -> list[str]:
     """Extract normalized BMT-XXXXXX payment references in order of appearance, deduplicated."""
     found: list[str] = []
     seen: set[str] = set()
-    for text in texts:
-        if not text:
+    for raw_text in texts:
+        if not raw_text:
             continue
-        for match in PAYMENT_REF_EXTRACT_RE.finditer(text):
-            normalized = f"{PAYMENT_REF_PREFIX}-{match.group(1).upper()}"
-            if normalized not in seen:
-                seen.add(normalized)
-                found.append(normalized)
+        variants = [raw_text]
+        unquoted = urllib_parse.unquote_plus(raw_text)
+        if unquoted != raw_text:
+            variants.append(unquoted)
+        for text in variants:
+            for match in PAYMENT_REF_EXTRACT_RE.finditer(text):
+                normalized = f"{PAYMENT_REF_PREFIX}-{match.group(1).upper()}"
+                if normalized not in seen:
+                    seen.add(normalized)
+                    found.append(normalized)
     return found
+
+
+def _collect_string_values(obj: Any, *, depth: int = 0) -> list[str]:
+    """Recursively collect non-empty string values from a Monzo transaction dict."""
+    if depth > 4:
+        return []
+    collected: list[str] = []
+    if isinstance(obj, str):
+        stripped = obj.strip()
+        if stripped:
+            collected.append(stripped)
+    elif isinstance(obj, dict):
+        for key, value in obj.items():
+            if isinstance(key, str) and key in _IGNORED_PAYLOAD_KEYS:
+                continue
+            collected.extend(_collect_string_values(value, depth=depth + 1))
+    elif isinstance(obj, list):
+        for item in obj[:25]:
+            collected.extend(_collect_string_values(item, depth=depth + 1))
+    return collected
+
+
+def _parse_amount_pence(data: dict[str, Any]) -> int | None:
+    for key in ("amount", "local_amount"):
+        raw = data.get(key)
+        if isinstance(raw, bool) or raw is None:
+            continue
+        if isinstance(raw, int):
+            return raw
+        if isinstance(raw, str):
+            stripped = raw.strip()
+            if stripped and (stripped.isdigit() or (stripped[0] == "-" and stripped[1:].isdigit())):
+                return int(stripped)
+    return None
 
 
 @dataclass(frozen=True)
@@ -180,9 +240,10 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
     """
     Process an incoming Monzo webhook event for a specific club.
 
-    Idempotent on (club, monzo_transaction_id). Only positive GBP `transaction.created`
-    events without a decline reason that match both an unpaid PlayerSession reference
-    and the session's exact price in pence will mark the PlayerSession as paid.
+    Handles both `transaction.created` and `transaction.updated`. Idempotent once a
+    Monzo transaction ID has already matched (or been recorded as already paid), while
+    allowing follow-up updates for the same transaction ID to re-evaluate if an earlier
+    preliminary event arrived before notes/reference metadata was attached.
     """
     now = timezone.now()
     Club.objects.filter(pk=club.pk).update(monzo_last_webhook_at=now)
@@ -194,10 +255,7 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
 
     tx_id = str(data.get("id") or "").strip()[:128]
     account_id = str(data.get("account_id") or "").strip()[:64]
-    raw_amount = data.get("amount")
-    amount_pence: int | None = (
-        raw_amount if isinstance(raw_amount, int) and not isinstance(raw_amount, bool) else None
-    )
+    amount_pence = _parse_amount_pence(data)
     currency = str(data.get("currency") or "").strip().upper()[:8]
     decline_reason = str(data.get("decline_reason") or "").strip()
 
@@ -207,63 +265,107 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
     meta_ref = str(metadata.get("reference") or "").strip()
     description = str(data.get("description") or "").strip()
 
-    # Keep a concise, deduplicated summary of reference-bearing text for admin troubleshooting
-    text_parts: list[str] = []
+    # Collect prioritized known fields first, then all remaining string fields in data/metadata
+    all_candidate_texts: list[str] = []
     for part in (notes, meta_notes, meta_ref, description):
-        if part and part not in text_parts:
-            text_parts.append(part)
-    reference_text = " | ".join(text_parts)[:500]
+        if part and part not in all_candidate_texts:
+            all_candidate_texts.append(part)
+    for extra in _collect_string_values(metadata):
+        if extra and extra not in all_candidate_texts:
+            all_candidate_texts.append(extra)
+    for extra in _collect_string_values(data):
+        if extra and extra not in all_candidate_texts:
+            all_candidate_texts.append(extra)
 
-    def _record_event(
-        status: str,
-        detail: str,
-        matched_ps: PlayerSession | None = None,
-    ) -> WebhookProcessResult:
-        try:
-            MonzoWebhookEvent.objects.create(
-                club=club,
-                event_type=event_type,
-                monzo_transaction_id=tx_id,
-                monzo_account_id=account_id,
-                amount_pence=amount_pence,
-                currency=currency,
-                reference_text=reference_text,
-                matched_player_session=matched_ps,
-                status=status,
-                detail=detail[:255],
-            )
-        except IntegrityError:
-            # Concurrent duplicate delivery for the same transaction_id
-            existing = MonzoWebhookEvent.objects.filter(
-                club=club, monzo_transaction_id=tx_id
-            ).first()
-            if existing is not None:
-                return WebhookProcessResult(
-                    status=existing.status,
-                    detail=existing.detail,
-                    duplicate=True,
-                    player_session_id=existing.matched_player_session_id,
-                )
-            raise
-        return WebhookProcessResult(
-            status=status,
-            detail=detail,
-            duplicate=False,
-            player_session_id=matched_ps.id if matched_ps else None,
-        )
+    # Keep a concise, deduplicated summary of reference-bearing text for admin troubleshooting
+    summary_parts: list[str] = []
+    for part in (notes, meta_notes, meta_ref, description):
+        if part and part not in summary_parts:
+            summary_parts.append(part)
+    if not summary_parts:
+        for extra in all_candidate_texts[:4]:
+            if extra not in summary_parts:
+                summary_parts.append(extra)
+    reference_text = " | ".join(summary_parts)[:500]
 
     with transaction.atomic():
+        existing: MonzoWebhookEvent | None = None
         if tx_id:
-            existing = MonzoWebhookEvent.objects.filter(
-                club=club, monzo_transaction_id=tx_id
-            ).first()
-            if existing is not None:
+            existing = (
+                MonzoWebhookEvent.objects.select_for_update()
+                .filter(club=club, monzo_transaction_id=tx_id)
+                .first()
+            )
+            if existing is not None and existing.status in {
+                MonzoWebhookEvent.Status.MATCHED,
+                MonzoWebhookEvent.Status.ALREADY_PAID,
+            }:
                 return WebhookProcessResult(
                     status=existing.status,
                     detail=existing.detail,
                     duplicate=True,
                     player_session_id=existing.matched_player_session_id,
                 )
+
+        def _record_event(
+            status: str,
+            detail: str,
+            matched_ps: PlayerSession | None = None,
+        ) -> WebhookProcessResult:
+            if existing is not None:
+                existing.event_type = event_type
+                existing.monzo_account_id = account_id
+                existing.amount_pence = amount_pence
+                existing.currency = currency
+                existing.reference_text = reference_text
+                existing.matched_player_session = matched_ps
+                existing.status = status
+                existing.detail = detail[:255]
+                existing.save(
+                    update_fields=[
+                        "event_type",
+                        "monzo_account_id",
+                        "amount_pence",
+                        "currency",
+                        "reference_text",
+                        "matched_player_session",
+                        "status",
+                        "detail",
+                    ]
+                )
+            else:
+                try:
+                    MonzoWebhookEvent.objects.create(
+                        club=club,
+                        event_type=event_type,
+                        monzo_transaction_id=tx_id,
+                        monzo_account_id=account_id,
+                        amount_pence=amount_pence,
+                        currency=currency,
+                        reference_text=reference_text,
+                        matched_player_session=matched_ps,
+                        status=status,
+                        detail=detail[:255],
+                    )
+                except IntegrityError:
+                    # Concurrent duplicate delivery for the same transaction_id
+                    concurrent = MonzoWebhookEvent.objects.filter(
+                        club=club, monzo_transaction_id=tx_id
+                    ).first()
+                    if concurrent is not None:
+                        return WebhookProcessResult(
+                            status=concurrent.status,
+                            detail=concurrent.detail,
+                            duplicate=True,
+                            player_session_id=concurrent.matched_player_session_id,
+                        )
+                    raise
+            return WebhookProcessResult(
+                status=status,
+                detail=detail,
+                duplicate=False,
+                player_session_id=matched_ps.id if matched_ps else None,
+            )
 
         if not club.monzo_payments_enabled:
             return _record_event(
@@ -271,7 +373,7 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
                 "Monzo payments are currently disabled for this club.",
             )
 
-        if event_type != "transaction.created":
+        if event_type not in SUPPORTED_WEBHOOK_EVENT_TYPES:
             return _record_event(
                 MonzoWebhookEvent.Status.IGNORED,
                 f"Ignored event type '{event_type or 'unknown'}'.",
@@ -280,7 +382,8 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
         if club.monzo_account_id and account_id and account_id != club.monzo_account_id:
             return _record_event(
                 MonzoWebhookEvent.Status.IGNORED,
-                "Transaction account ID does not match configured club Monzo account.",
+                f"Transaction account ({account_id}) does not match configured club account "
+                f"({club.monzo_account_id}).",
             )
 
         if decline_reason:
@@ -301,11 +404,11 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
                 f"Ignored non-GBP transaction ({currency}).",
             )
 
-        candidate_refs = extract_payment_references(notes, meta_notes, meta_ref, description)
+        candidate_refs = extract_payment_references(*all_candidate_texts)
         if not candidate_refs:
             return _record_event(
                 MonzoWebhookEvent.Status.UNMATCHED,
-                "No session payment reference found in transaction notes or description.",
+                "No session payment reference (BMT-XXXXXX) found in transaction fields.",
             )
 
         matched_ps = (

@@ -11,10 +11,14 @@ import {
   MapPin,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   SlidersHorizontal,
   Trash2,
   Unlink,
+  Upload,
+  UserMinus,
+  Users,
   Webhook,
 } from "lucide-react";
 import { useParams } from "react-router-dom";
@@ -23,6 +27,7 @@ import { ApiError } from "@/api/client";
 import {
   disconnectMonzoWebhook,
   getClubSettings,
+  listClubPlayers,
   listMonzoWebhookEvents,
   registerMonzoWebhook,
   rotateMonzoWebhookSecret,
@@ -35,6 +40,9 @@ import { Input } from "@/components/ui/Field";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
 import { formatGbp } from "@/lib/utils";
+import { ImportPlayersModal } from "./ImportPlayersModal";
+import { RemoveInactivePlayersModal } from "./RemoveInactivePlayersModal";
+import { ResetSigmaModal } from "./ResetSigmaModal";
 
 type WeightKey =
   | "games_played_weight"
@@ -179,9 +187,19 @@ export function SettingsPage() {
     queryFn: () => getClubSettings(slug),
   });
 
+  const { data: players = [] } = useQuery({
+    queryKey: ["club", slug, "players"],
+    queryFn: () => listClubPlayers(slug),
+  });
+
   const [form, setForm] = useState<SettingsFormState | null>(null);
   const [newVenue, setNewVenue] = useState("");
   const [venueError, setVenueError] = useState("");
+
+  // Roster & data maintenance modal states
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [resetSigmaModalOpen, setResetSigmaModalOpen] = useState(false);
+  const [removeInactiveModalOpen, setRemoveInactiveModalOpen] = useState(false);
 
   // Optional Monzo Developer API registration UI state (token is never persisted)
   const [monzoApiToken, setMonzoApiToken] = useState("");
@@ -353,6 +371,7 @@ export function SettingsPage() {
     : "8.00";
 
   return (
+    <>
     <form onSubmit={handleSubmit} className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
@@ -584,7 +603,7 @@ export function SettingsPage() {
               />
             </div>
 
-            {/* Optional Central Webhook & Monzo Developer API */}
+            {/* Optional Per-Club Webhook & Monzo Developer API */}
             <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-4 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
@@ -604,9 +623,9 @@ export function SettingsPage() {
                       )}
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Each club connects its own Monzo Developer account to this club&apos;s
-                      unique webhook URL. Matching payments automatically mark the player as paid
-                      (you can also always mark players paid manually on the Payments page).
+                      Each club has its own dedicated webhook endpoint. Connect your club&apos;s
+                      Monzo Developer account so matching payments automatically mark players as
+                      paid (you can also mark players paid manually on the Payments page).
                     </p>
                   </div>
                 </div>
@@ -614,13 +633,13 @@ export function SettingsPage() {
 
               {!webhookUrl ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400 rounded-lg bg-white/70 dark:bg-slate-900/60 border border-dashed border-slate-200 dark:border-slate-700 px-3 py-2.5">
-                  Save your changes above to generate this club&apos;s private webhook URL.
+                  Save your changes above to generate this club&apos;s dedicated webhook endpoint.
                 </p>
               ) : (
                 <div className="space-y-4">
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Club webhook URL (central receiver)
+                      Club webhook endpoint
                     </label>
                     <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                       <div className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
@@ -653,8 +672,9 @@ export function SettingsPage() {
                       </div>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Keep this URL private — Monzo does not sign webhooks, so the secret path
-                      authenticates events for your club.
+                      Scoped exclusively to <span className="font-mono">{slug}</span> with a
+                      per-club secret token (Monzo does not sign webhooks, so the secret prevents
+                      spoofed requests).
                       {settings?.monzo_last_webhook_at && (
                         <>
                           {" "}
@@ -827,10 +847,20 @@ export function SettingsPage() {
                                         · {ev.matched_player_name}
                                       </span>
                                     )}
+                                    {ev.event_type && (
+                                      <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                                        {ev.event_type}
+                                      </span>
+                                    )}
                                   </div>
-                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                     {ev.detail}
                                   </p>
+                                  {ev.reference_text && (
+                                    <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                                      Text: {ev.reference_text}
+                                    </p>
+                                  )}
                                 </div>
                                 <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
                                   {new Date(ev.received_at).toLocaleString()}
@@ -913,6 +943,114 @@ export function SettingsPage() {
           ))}
         </div>
       </section>
+
+      {/* Roster & Data Maintenance Tools */}
+      <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-4">
+        <div className="flex items-start gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
+            <Users className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Roster &amp; rating tools
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Bulk-import players from JSON, reset rating variance (σ) for a new season, or clean
+              up inactive players.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Import players
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Upload or paste a JSON roster export to bulk-create or update players.
+              </p>
+            </div>
+            <div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => setImportModalOpen(true)}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Import JSON
+              </Button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Reset rating variance
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Reset σ to 4.00 across all players so ratings adapt faster at the start of a
+                season.
+              </p>
+            </div>
+            <div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={players.length === 0}
+                onClick={() => setResetSigmaModalOpen(true)}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset σ to 4
+              </Button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Clean up inactive players
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Preview and remove players who haven&apos;t attended a session recently.
+              </p>
+            </div>
+            <div>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={players.length === 0}
+                onClick={() => setRemoveInactiveModalOpen(true)}
+                className="hover:border-rose-300 hover:text-rose-700 dark:hover:border-rose-500/40 dark:hover:text-rose-300"
+              >
+                <UserMinus className="h-3.5 w-3.5" />
+                Remove inactive
+              </Button>
+            </div>
+          </div>
+        </div>
+      </section>
     </form>
+
+    <ImportPlayersModal
+      open={importModalOpen}
+      onClose={() => setImportModalOpen(false)}
+      slug={slug}
+    />
+    <ResetSigmaModal
+      open={resetSigmaModalOpen}
+      onClose={() => setResetSigmaModalOpen(false)}
+      slug={slug}
+      players={players}
+    />
+    <RemoveInactivePlayersModal
+      open={removeInactiveModalOpen}
+      onClose={() => setRemoveInactiveModalOpen(false)}
+      slug={slug}
+    />
+    </>
   );
 }

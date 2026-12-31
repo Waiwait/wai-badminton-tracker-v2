@@ -116,6 +116,7 @@ export interface MonzoWebhookEvent {
   id: number;
   event_type: string;
   monzo_transaction_id: string;
+  monzo_account_id?: string;
   amount_pence: number | null;
   currency: string;
   reference_text: string;

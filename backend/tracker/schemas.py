@@ -69,6 +69,7 @@ class MonzoWebhookEventOut(Schema):
     id: int
     event_type: str
     monzo_transaction_id: str
+    monzo_account_id: str = ""
     amount_pence: int | None = None
     currency: str
     reference_text: str

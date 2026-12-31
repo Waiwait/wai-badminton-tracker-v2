@@ -88,8 +88,8 @@ export function SessionPaymentBanner({
         </div>
         <p className="text-xs text-amber-900/85 dark:text-amber-200/85">
           {webhookConnected
-            ? "Keep the pre-filled reference and exact amount unchanged so your payment confirms automatically."
-            : "Use the link below and keep the reference unchanged so a club admin can confirm your payment."}
+            ? "Keep the pre-filled reference and exact amount unchanged. Payments may take a few moments to go through and update automatically."
+            : "Keep the reference unchanged so a club admin can confirm your payment. Payments may take a few moments to show as paid."}
         </p>
       </div>
 

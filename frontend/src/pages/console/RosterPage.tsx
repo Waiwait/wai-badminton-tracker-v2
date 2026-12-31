@@ -5,13 +5,10 @@ import {
   Link2,
   Pencil,
   Plus,
-  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
-  Upload,
   UserCheck,
-  UserMinus,
   X,
 } from "lucide-react";
 import { useParams } from "react-router-dom";
@@ -38,9 +35,6 @@ import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
-import { ImportPlayersModal } from "./ImportPlayersModal";
-import { RemoveInactivePlayersModal } from "./RemoveInactivePlayersModal";
-import { ResetSigmaModal } from "./ResetSigmaModal";
 
 export function RosterPage() {
   const { slug = "" } = useParams<{ slug: string }>();
@@ -51,11 +45,6 @@ export function RosterPage() {
   const [tab, setTab] = useState<"players" | "accounts">("players");
   const [search, setSearch] = useState("");
   const [genderFilter, setGenderFilter] = useState<"ALL" | Gender>("ALL");
-
-  // Import & Roster Maintenance Modal states
-  const [importModalOpen, setImportModalOpen] = useState(false);
-  const [resetSigmaModalOpen, setResetSigmaModalOpen] = useState(false);
-  const [removeInactiveModalOpen, setRemoveInactiveModalOpen] = useState(false);
 
   // Add / Edit Player Modal state
   const [playerModalOpen, setPlayerModalOpen] = useState(false);
@@ -282,10 +271,6 @@ export function RosterPage() {
         </div>
 
         <div className="flex items-center gap-2">
-          <Button variant="secondary" onClick={() => setImportModalOpen(true)}>
-            <Upload className="h-4 w-4" />
-            Import JSON
-          </Button>
           <Button onClick={openAddPlayer}>
             <Plus className="h-4 w-4" />
             Add player
@@ -340,7 +325,7 @@ export function RosterPage() {
         </section>
       )}
 
-      {/* Segmented Tabs & Roster Maintenance Actions */}
+      {/* Segmented Tabs */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1 self-start">
           <button
@@ -367,28 +352,6 @@ export function RosterPage() {
           >
             Club Accounts ({memberships.length})
           </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setResetSigmaModalOpen(true)}
-            disabled={players.length === 0}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset σ to 4
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setRemoveInactiveModalOpen(true)}
-            disabled={players.length === 0}
-            className="hover:border-rose-300 hover:text-rose-700 dark:hover:border-rose-500/40 dark:hover:text-rose-300"
-          >
-            <UserMinus className="h-3.5 w-3.5" />
-            Remove inactive
-          </Button>
         </div>
       </div>
 
@@ -698,27 +661,6 @@ export function RosterPage() {
           </div>
         </form>
       </Modal>
-      {/* Import Players JSON Modal */}
-      <ImportPlayersModal
-        open={importModalOpen}
-        onClose={() => setImportModalOpen(false)}
-        slug={slug}
-      />
-
-      {/* Reset Variance (Sigma) Modal */}
-      <ResetSigmaModal
-        open={resetSigmaModalOpen}
-        onClose={() => setResetSigmaModalOpen(false)}
-        slug={slug}
-        players={players}
-      />
-
-      {/* Remove Inactive Members Modal */}
-      <RemoveInactivePlayersModal
-        open={removeInactiveModalOpen}
-        onClose={() => setRemoveInactiveModalOpen(false)}
-        slug={slug}
-      />
     </div>
   );
 }
