@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronLeft, ChevronRight, CreditCard, Settings } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, CreditCard, Search, Settings } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
 import { cn, formatGbp } from "@/lib/utils";
+
+const PAYMENTS_PAGE_SIZE = 50;
 
 function formatMonthLabel(year: number, month: number): string {
   return new Date(year, month - 1, 1).toLocaleDateString(undefined, {
@@ -42,12 +44,33 @@ export function PaymentsTab({ slug }: PaymentsTabProps) {
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [unpaidOnly, setUnpaidOnly] = useState(false);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
 
-  const queryKey = ["club", slug, "payments", year, month, unpaidOnly];
+  const trimmedSearch = search.trim();
+  const queryKey = [
+    "club",
+    slug,
+    "payments",
+    year,
+    month,
+    unpaidOnly,
+    trimmedSearch,
+    page,
+    PAYMENTS_PAGE_SIZE,
+  ];
 
-  const { data: report, isLoading } = useQuery({
+  const { data: report, isLoading, isFetching } = useQuery({
     queryKey,
-    queryFn: () => getClubPayments(slug, { year, month, unpaidOnly }),
+    queryFn: () =>
+      getClubPayments(slug, {
+        year,
+        month,
+        unpaidOnly,
+        q: trimmedSearch || undefined,
+        page,
+        pageSize: PAYMENTS_PAGE_SIZE,
+      }),
     enabled: paymentsEnabled,
   });
 
@@ -57,26 +80,33 @@ export function PaymentsTab({ slug }: PaymentsTabProps) {
       await queryClient.cancelQueries({ queryKey });
       const previous = queryClient.getQueryData<PaymentReport>(queryKey);
       if (previous) {
+        let totalDeltaUnpaid = 0;
+        const nextPlayers = previous.players.map((row) => {
+          let deltaUnpaid = 0;
+          const cells = row.cells.map((cell) => {
+            if (cell.player_session_id !== playerSessionId) return cell;
+            const nextPaid = !cell.paid;
+            deltaUnpaid = nextPaid ? -1 : 1;
+            totalDeltaUnpaid += deltaUnpaid;
+            return {
+              ...cell,
+              paid: nextPaid,
+              payment_method: nextPaid ? ("manual" as const) : ("" as const),
+            };
+          });
+          return {
+            ...row,
+            unpaid_sessions: Math.max(0, row.unpaid_sessions + deltaUnpaid),
+            cells,
+          };
+        });
         queryClient.setQueryData<PaymentReport>(queryKey, {
           ...previous,
-          players: previous.players.map((row) => {
-            let deltaUnpaid = 0;
-            const cells = row.cells.map((cell) => {
-              if (cell.player_session_id !== playerSessionId) return cell;
-              const nextPaid = !cell.paid;
-              deltaUnpaid = nextPaid ? -1 : 1;
-              return {
-                ...cell,
-                paid: nextPaid,
-                payment_method: nextPaid ? ("manual" as const) : ("" as const),
-              };
-            });
-            return {
-              ...row,
-              unpaid_sessions: Math.max(0, row.unpaid_sessions + deltaUnpaid),
-              cells,
-            };
-          }),
+          players: nextPlayers,
+          total_unpaid:
+            previous.total_unpaid !== undefined
+              ? Math.max(0, previous.total_unpaid + totalDeltaUnpaid)
+              : undefined,
         });
       }
       return { previous };
@@ -95,6 +125,7 @@ export function PaymentsTab({ slug }: PaymentsTabProps) {
   });
 
   function goPrevMonth() {
+    setPage(1);
     if (month === 1) {
       setYear((y) => y - 1);
       setMonth(12);
@@ -104,6 +135,7 @@ export function PaymentsTab({ slug }: PaymentsTabProps) {
   }
 
   function goNextMonth() {
+    setPage(1);
     if (month === 12) {
       setYear((y) => y + 1);
       setMonth(1);
@@ -137,7 +169,13 @@ export function PaymentsTab({ slug }: PaymentsTabProps) {
     );
   }
 
-  const totalUnpaid = (report?.players ?? []).reduce((sum, p) => sum + p.unpaid_sessions, 0);
+  const totalUnpaid =
+    report?.total_unpaid ??
+    (report?.players ?? []).reduce((sum, p) => sum + p.unpaid_sessions, 0);
+  const currentPage = report?.page ?? page;
+  const totalPages = report?.total_pages ?? 1;
+  const hasPrevious = report?.has_previous ?? currentPage > 1;
+  const hasNext = report?.has_next ?? currentPage < totalPages;
 
   return (
     <section className="space-y-4">
@@ -164,15 +202,35 @@ export function PaymentsTab({ slug }: PaymentsTabProps) {
           )}
         </div>
 
-        <label className="inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={unpaidOnly}
-            onChange={(e) => setUnpaidOnly(e.target.checked)}
-            className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-500 text-brand-700 focus:ring-brand-600 cursor-pointer"
-          />
-          Show unpaid only
-        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative w-full sm:w-52">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
+            <input
+              type="search"
+              aria-label="Search payments by member"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Filter member..."
+              className="h-9 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-8 pr-3 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none"
+            />
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer select-none whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={unpaidOnly}
+              onChange={(e) => {
+                setUnpaidOnly(e.target.checked);
+                setPage(1);
+              }}
+              className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-500 text-brand-700 focus:ring-brand-600 cursor-pointer"
+            />
+            Show unpaid only
+          </label>
+        </div>
       </div>
 
       {/* Table */}
@@ -184,11 +242,16 @@ export function PaymentsTab({ slug }: PaymentsTabProps) {
         ) : !report || report.players.length === 0 ? (
           <div className="p-10 text-center space-y-1">
             <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-              {unpaidOnly ? "No unpaid sessions this month" : "No attended sessions this month"}
+              {trimmedSearch
+                ? "No matching members this month"
+                : unpaidOnly
+                  ? "No unpaid sessions this month"
+                  : "No attended sessions this month"}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Members appear automatically once they sign up for a priced session or complete at
-              least one game.
+              {trimmedSearch
+                ? "Try a different search term or clear the filter."
+                : "Members appear automatically once they sign up for a priced session or complete at least one game."}
             </p>
           </div>
         ) : (
@@ -307,6 +370,39 @@ export function PaymentsTab({ slug }: PaymentsTabProps) {
           </div>
         )}
       </div>
+
+      {totalPages > 1 && (
+        <nav
+          aria-label="Payments pagination"
+          className="flex items-center justify-between gap-3 pt-1"
+        >
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            Page {currentPage} of {totalPages}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={!hasPrevious || isFetching}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="h-4 w-4" />
+              Previous
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={!hasNext || isFetching}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+        </nav>
+      )}
     </section>
   );
 }

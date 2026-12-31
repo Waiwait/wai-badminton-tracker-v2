@@ -15,6 +15,7 @@ from ninja.errors import HttpError
 from accounts.models import Account, Club, ClubMembership
 from accounts.permissions import is_club_admin
 from engine import (
+    FEMALE_SKILL_ADJUSTMENT,
     MatchmakingWeights,
     PlayerCandidate,
     PlayerRating,
@@ -59,8 +60,10 @@ from .schemas import (
     RegenerateQueueOut,
     RemoveInactivePlayersOut,
     ResetSigmaOut,
+    SessionMatchHistoryPageOut,
     SessionOut,
     SessionPlayerOut,
+    SessionRatingHistoryPointOut,
     SessionSignedUpPlayerOut,
     SessionStateOut,
     SessionSummaryOut,
@@ -69,6 +72,9 @@ from .schemas import (
     SwitchPlayersOut,
     UpcomingMatchOut,
 )
+
+FEMALE_SKILL_TIER_ADJUSTMENT = Decimal(f"{FEMALE_SKILL_ADJUSTMENT:.2f}")
+SESSION_STATE_HISTORY_LIMIT = 50
 
 
 def compute_skill_tiers_from_pairs(
@@ -117,8 +123,19 @@ def compute_skill_tiers_from_pairs(
 
 
 def compute_club_skill_tiers(club_id: int) -> dict[int, SkillTier]:
-    """Return a ``player_id -> SkillTier`` mapping across all members of a club."""
-    rows = list(Player.objects.filter(club_id=club_id).values_list("id", "mu"))
+    """
+    Return a ``player_id -> SkillTier`` mapping across all active members of a club.
+
+    Applies the same hidden +4.00 adjustment for female players used in matchmaking
+    so club-relative skill tiers reflect comparable playing skill across genders
+    without changing stored OpenSkill ratings.
+    """
+    rows = [
+        (pid, mu + FEMALE_SKILL_TIER_ADJUSTMENT if gender == Player.Gender.FEMALE else mu)
+        for pid, mu, gender in Player.objects.filter(club_id=club_id, archived=False).values_list(
+            "id", "mu", "gender"
+        )
+    ]
     return compute_skill_tiers_from_pairs(rows)
 
 
@@ -513,22 +530,50 @@ def build_session_state(
             )
         )
 
-    # Finished match history (zero N+1)
-    finished_matches = (
-        Match.objects.filter(court__session=session, finished=True)
-        .select_related("court")
-        .prefetch_related("teams__participants__player")
-        .order_by("-id")
+    # Finished match history (zero N+1, capped for live polling responsiveness)
+    finished_base_qs = Match.objects.filter(court__session=session, finished=True).order_by("-id")
+    history_total = finished_base_qs.count()
+    finished_matches = list(
+        finished_base_qs.select_related("court")
+        .prefetch_related("teams__participants__player")[:SESSION_STATE_HISTORY_LIMIT]
     )
-    history_out: list[MatchHistoryItemOut] = []
-    for match in finished_matches:
+    history_out = _serialize_match_history_items(finished_matches, skill_tiers=skill_tiers)
+
+    return SessionStateOut(
+        session=serialize_session(
+            session,
+            viewer_player_id=viewer_player_id,
+            is_admin=is_admin,
+            prefetched_player_sessions=player_sessions,
+            skill_tiers=skill_tiers,
+        ),
+        is_admin=is_admin,
+        is_club_member=is_club_member,
+        has_linked_player=viewer_player_id is not None,
+        courts=courts_out,
+        upcoming_matches=upcoming_out,
+        waiting_players=waiting_out,
+        paused_players=paused_out,
+        pairs=pairs_out,
+        history=history_out,
+        history_total=history_total,
+    )
+
+
+def _serialize_match_history_items(
+    matches: Sequence[Match],
+    *,
+    skill_tiers: dict[int, SkillTier] | None = None,
+) -> list[MatchHistoryItemOut]:
+    items: list[MatchHistoryItemOut] = []
+    for match in matches:
         teams = list(match.teams.all())
         if len(teams) != 2:
             continue
         t1 = teams[0] if teams[0].team_number == 1 else teams[1]
         t2 = teams[1] if teams[1].team_number == 2 else teams[0]
         winner_team = 1 if t1.is_winner else (2 if t2.is_winner else None)
-        history_out.append(
+        items.append(
             MatchHistoryItemOut(
                 id=match.id,
                 court_number=match.court.number,
@@ -548,24 +593,41 @@ def build_session_state(
                 winner_team=winner_team,
             )
         )
+    return items
 
-    return SessionStateOut(
-        session=serialize_session(
-            session,
-            viewer_player_id=viewer_player_id,
-            is_admin=is_admin,
-            prefetched_player_sessions=player_sessions,
-            skill_tiers=skill_tiers,
-        ),
-        is_admin=is_admin,
-        is_club_member=is_club_member,
-        has_linked_player=viewer_player_id is not None,
-        courts=courts_out,
-        upcoming_matches=upcoming_out,
-        waiting_players=waiting_out,
-        paused_players=paused_out,
-        pairs=pairs_out,
-        history=history_out,
+
+def build_session_match_history_page(
+    session: Session,
+    *,
+    page: int = 1,
+    page_size: int = 25,
+) -> SessionMatchHistoryPageOut:
+    """Return a paginated list of finished matches for a session (most recent first)."""
+    bounded_page = max(1, page)
+    bounded_size = max(1, min(page_size, 50))
+
+    base_qs = Match.objects.filter(court__session=session, finished=True).order_by("-id")
+    total = base_qs.count()
+    total_pages = max(1, math.ceil(total / bounded_size))
+    effective_page = min(bounded_page, total_pages)
+    offset = (effective_page - 1) * bounded_size
+
+    page_matches = list(
+        base_qs.select_related("court").prefetch_related("teams__participants__player")[
+            offset : offset + bounded_size
+        ]
+    )
+    skill_tiers = compute_club_skill_tiers(session.club_id) if page_matches else {}
+    items = _serialize_match_history_items(page_matches, skill_tiers=skill_tiers)
+
+    return SessionMatchHistoryPageOut(
+        items=items,
+        total=total,
+        page=effective_page,
+        page_size=bounded_size,
+        total_pages=total_pages,
+        has_next=effective_page < total_pages,
+        has_previous=effective_page > 1,
     )
 
 
@@ -624,7 +686,11 @@ def signup_for_session_service(session: Session, account: Account) -> SessionOut
         if not locked_session.club.session_signups_enabled:
             raise HttpError(400, "Session sign-ups are not enabled for this club.")
 
-        player = Player.objects.filter(club=locked_session.club, account=account).first()
+        player = Player.objects.filter(
+            club=locked_session.club,
+            account=account,
+            archived=False,
+        ).first()
         if player is None:
             raise HttpError(
                 400,
@@ -673,7 +739,11 @@ def cancel_session_signup_service(session: Session, account: Account) -> Session
         if not locked_session.club.session_signups_enabled:
             raise HttpError(400, "Session sign-ups are not enabled for this club.")
 
-        player = Player.objects.filter(club=locked_session.club, account=account).first()
+        player = Player.objects.filter(
+            club=locked_session.club,
+            account=account,
+            archived=False,
+        ).first()
         if player is None:
             raise HttpError(
                 400,
@@ -1214,6 +1284,7 @@ def build_session_summary(session: Session) -> SessionSummaryOut:
 
 
 PLAYER_RATING_HISTORY_LIMIT = 200
+PLAYER_SESSION_RATING_HISTORY_LIMIT = 200
 
 
 def build_player_profile(
@@ -1238,6 +1309,7 @@ def build_player_profile(
             linked_player_id=linked_player_id,
             player=None,
             rating_history=[],
+            session_rating_history=[],
             matches=PlayerMatchHistoryPageOut(
                 items=[],
                 total=0,
@@ -1311,8 +1383,85 @@ def build_player_profile(
             )
         )
 
+    # Multi-year session-level rating progression (up to latest N distinct sessions)
+    recent_session_ids = list(
+        Session.objects.filter(
+            club=club,
+            courts__matches__finished=True,
+            courts__matches__cancelled=False,
+            courts__matches__teams__participants__player=player,
+            courts__matches__teams__participants__mu_before__isnull=False,
+            courts__matches__teams__participants__mu_after__isnull=False,
+        )
+        .distinct()
+        .order_by("-date", "-id")
+        .values_list("id", flat=True)[:PLAYER_SESSION_RATING_HISTORY_LIMIT]
+    )
+
+    session_rating_history: list[SessionRatingHistoryPointOut] = []
+    if recent_session_ids:
+        session_rows = (
+            MatchParticipant.objects.filter(
+                player=player,
+                mu_before__isnull=False,
+                mu_after__isnull=False,
+                match_team__match__finished=True,
+                match_team__match__cancelled=False,
+                match_team__match__court__session_id__in=recent_session_ids,
+            )
+            .order_by(
+                "match_team__match__court__session__date",
+                "match_team__match__court__session_id",
+                F("match_team__match__finished_at").asc(nulls_last=True),
+                "match_team__match_id",
+            )
+            .values_list(
+                "match_team__match__court__session_id",
+                "match_team__match__court__session__uuid",
+                "match_team__match__court__session__date",
+                "match_team__match__court__session__venue",
+                "mu_before",
+                "mu_after",
+            )
+        )
+        grouped_sessions: list[dict] = []
+        for sess_id, sess_uuid, sess_date, sess_venue, mu_before, mu_after in session_rows:
+            delta = (mu_after - mu_before).quantize(Decimal("0.01"))
+            if grouped_sessions and grouped_sessions[-1]["session_id"] == sess_id:
+                grouped_sessions[-1]["mu_end"] = mu_after
+                grouped_sessions[-1]["games"] += 1
+                grouped_sessions[-1]["mu_delta"] += delta
+            else:
+                grouped_sessions.append(
+                    {
+                        "session_id": sess_id,
+                        "session_uuid": sess_uuid,
+                        "session_date": sess_date,
+                        "session_venue": sess_venue,
+                        "games": 1,
+                        "mu_start": mu_before,
+                        "mu_end": mu_after,
+                        "mu_delta": delta,
+                    }
+                )
+        session_rating_history = [
+            SessionRatingHistoryPointOut(
+                session_id=row["session_id"],
+                session_uuid=row["session_uuid"],
+                session_date=row["session_date"],
+                session_venue=row["session_venue"],
+                games=row["games"],
+                mu_start=row["mu_start"],
+                mu_end=row["mu_end"],
+                mu_delta=row["mu_delta"].quantize(Decimal("0.01")),
+            )
+            for row in grouped_sessions
+        ]
+
     recent_mu_delta: Decimal | None = None
-    if rating_history:
+    if session_rating_history:
+        recent_mu_delta = session_rating_history[-1].mu_delta
+    elif rating_history:
         latest_session_id = rating_history[-1].session_id
         session_delta = Decimal("0.00")
         for pt in reversed(rating_history):
@@ -1415,6 +1564,7 @@ def build_player_profile(
             recent_mu_delta=recent_mu_delta,
         ),
         rating_history=rating_history,
+        session_rating_history=session_rating_history,
         matches=PlayerMatchHistoryPageOut(
             items=match_items,
             total=total,
@@ -1433,10 +1583,15 @@ def build_payment_report(
     month: int | None = None,
     *,
     unpaid_only: bool = False,
+    q: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
 ) -> PaymentReportOut:
-    today = timezone.localdate()
+    today = get_club_today(club)
     y = year or today.year
     m = month or today.month
+    bounded_page = max(1, page)
+    bounded_size = max(1, min(page_size, 100))
 
     try:
         start_date = date(y, m, 1)
@@ -1444,21 +1599,40 @@ def build_payment_report(
         raise HttpError(400, "Invalid year or month.") from exc
 
     end_date = date(y + 1, 1, 1) if m == 12 else date(y, m + 1, 1)
-    skill_tiers = compute_club_skill_tiers(club.id)
 
     sessions = list(
         Session.objects.filter(club=club, date__gte=start_date, date__lt=end_date).order_by(
             "date", "id"
         )
     )
-    player_sessions = (
+    if not sessions:
+        return PaymentReportOut(
+            club_slug=club.slug,
+            year=y,
+            month=m,
+            sessions=[],
+            players=[],
+            total_players=0,
+            total_unpaid=0,
+            page=1,
+            page_size=bounded_size,
+            total_pages=1,
+            has_next=False,
+            has_previous=False,
+        )
+
+    skill_tiers = compute_club_skill_tiers(club.id)
+    ps_qs = (
         PlayerSession.objects.filter(session__in=sessions)
         .select_related("player", "session")
         .order_by("player__name", "session__date")
     )
+    search_term = q.strip() if q else ""
+    if search_term:
+        ps_qs = ps_qs.filter(player__name__icontains=search_term)
 
     by_player: dict[int, dict] = {}
-    for ps in player_sessions:
+    for ps in ps_qs:
         entry = by_player.setdefault(
             ps.player_id,
             {
@@ -1523,6 +1697,13 @@ def build_payment_report(
 
     player_rows.sort(key=lambda r: (-r.sessions_attended, r.name.lower()))
 
+    total_players = len(player_rows)
+    total_unpaid = sum(r.unpaid_sessions for r in player_rows)
+    total_pages = max(1, math.ceil(total_players / bounded_size))
+    effective_page = min(bounded_page, total_pages)
+    offset = (effective_page - 1) * bounded_size
+    page_players = player_rows[offset : offset + bounded_size]
+
     return PaymentReportOut(
         club_slug=club.slug,
         year=y,
@@ -1537,7 +1718,14 @@ def build_payment_report(
             )
             for s in sessions
         ],
-        players=player_rows,
+        players=page_players,
+        total_players=total_players,
+        total_unpaid=total_unpaid,
+        page=effective_page,
+        page_size=bounded_size,
+        total_pages=total_pages,
+        has_next=effective_page < total_pages,
+        has_previous=effective_page > 1,
     )
 
 
@@ -1560,7 +1748,7 @@ def reset_club_players_sigma(
         raise HttpError(400, "sigma must be greater than 0 and less than 10000.")
 
     with transaction.atomic():
-        qs = Player.objects.filter(club=club)
+        qs = Player.objects.filter(club=club, archived=False)
         total_players = qs.count()
         updated_count = qs.exclude(sigma=target_sigma).update(sigma=target_sigma)
 
@@ -1571,6 +1759,42 @@ def reset_club_players_sigma(
     )
 
 
+def archive_or_delete_players(club: Club, player_ids: Sequence[int]) -> tuple[int, int]:
+    """
+    Soft-archive players who have match or session history (preserving past match records
+    and payment logs) and hard-delete players with no history at all.
+
+    Returns ``(archived_count, deleted_count)``.
+    """
+    ids = list(dict.fromkeys(player_ids))
+    if not ids:
+        return 0, 0
+
+    with_matches = set(
+        MatchParticipant.objects.filter(player_id__in=ids).values_list("player_id", flat=True)
+    )
+    with_sessions = set(
+        PlayerSession.objects.filter(player_id__in=ids).values_list("player_id", flat=True)
+    )
+    with_history = with_matches | with_sessions
+    without_history = [pid for pid in ids if pid not in with_history]
+
+    archived_count = 0
+    if with_history:
+        archived_count = Player.objects.filter(
+            club=club,
+            id__in=with_history,
+            archived=False,
+        ).update(archived=True, account=None, verified=False)
+
+    deleted_count = 0
+    if without_history:
+        _, deleted_map = Player.objects.filter(club=club, id__in=without_history).delete()
+        deleted_count = deleted_map.get(Player._meta.label, 0)
+
+    return archived_count, deleted_count
+
+
 def _get_inactive_player_records(
     club: Club,
     months: int = 6,
@@ -1578,7 +1802,7 @@ def _get_inactive_player_records(
     if months < 1 or months > 120:
         raise HttpError(400, "months must be between 1 and 120.")
 
-    today = timezone.localdate()
+    today = get_club_today(club)
     cutoff_date = _subtract_months(today, months)
 
     in_active_match_ids = set(
@@ -1589,7 +1813,7 @@ def _get_inactive_player_records(
     )
 
     players_qs = (
-        Player.objects.filter(club=club)
+        Player.objects.filter(club=club, archived=False)
         .select_related("account")
         .annotate(last_attended=Max("player_sessions__session__date"))
         .order_by("name")
@@ -1678,7 +1902,7 @@ def remove_inactive_players(
         linked_account_ids = {p.account_id for p in targets if p.account_id is not None}
 
         if target_ids:
-            Player.objects.filter(club=club, id__in=target_ids).delete()
+            archive_or_delete_players(club, target_ids)
 
         removed_memberships = 0
         if linked_account_ids:

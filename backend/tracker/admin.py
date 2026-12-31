@@ -17,8 +17,8 @@ from .models import (
 
 @admin.register(Player)
 class PlayerAdmin(admin.ModelAdmin):
-    list_display = ("name", "club", "gender", "mu", "sigma", "account", "verified")
-    list_filter = ("club", "gender", "verified")
+    list_display = ("name", "club", "gender", "mu", "sigma", "account", "verified", "archived")
+    list_filter = ("club", "gender", "verified", "archived")
     search_fields = ("name", "account__email")
     ordering = ("club", "-mu")
 

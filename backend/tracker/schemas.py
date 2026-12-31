@@ -32,6 +32,8 @@ class ClubSettingsOut(Schema):
     monzo_account_id: str = ""
     monzo_webhook_id: str = ""
     monzo_last_webhook_at: datetime | None = None
+    player_count: int = 0
+    players_needing_sigma_reset: int = 0
 
 
 class ClubSettingsUpdateIn(Schema):
@@ -100,6 +102,16 @@ class PlayerOut(Schema):
     skill_tier: SkillTier | None = None
     account_id: int | None = None
     verified: bool = False
+
+
+class PlayerListOut(Schema):
+    items: list[PlayerOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_previous: bool
 
 
 class PlayerCreateIn(Schema):
@@ -346,6 +358,16 @@ class MatchHistoryItemOut(Schema):
     winner_team: int | None
 
 
+class SessionMatchHistoryPageOut(Schema):
+    items: list[MatchHistoryItemOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_previous: bool
+
+
 class SessionStateOut(Schema):
     session: SessionOut
     is_admin: bool
@@ -357,6 +379,7 @@ class SessionStateOut(Schema):
     paused_players: list[SessionPlayerOut]
     pairs: list[PairOut]
     history: list[MatchHistoryItemOut]
+    history_total: int = 0
 
 
 # ---- Live Session Mutations ----
@@ -469,6 +492,13 @@ class PaymentReportOut(Schema):
     month: int
     sessions: list[PaymentSessionHeaderOut]
     players: list[PaymentPlayerRowOut]
+    total_players: int = 0
+    total_unpaid: int = 0
+    page: int = 1
+    page_size: int = 50
+    total_pages: int = 1
+    has_next: bool = False
+    has_previous: bool = False
 
 
 class TogglePaymentOut(Schema):
@@ -503,6 +533,17 @@ class RatingHistoryPointOut(Schema):
     mu_after: Decimal
     mu_delta: Decimal
     won: bool | None = None
+
+
+class SessionRatingHistoryPointOut(Schema):
+    session_id: int
+    session_uuid: UUID
+    session_date: date
+    session_venue: str
+    games: int
+    mu_start: Decimal
+    mu_end: Decimal
+    mu_delta: Decimal
 
 
 class PlayerMatchHistoryItemOut(Schema):
@@ -543,4 +584,5 @@ class PlayerProfileOut(Schema):
     linked_player_id: int | None = None
     player: PlayerProfileSummaryOut | None = None
     rating_history: list[RatingHistoryPointOut] = []
+    session_rating_history: list[SessionRatingHistoryPointOut] = []
     matches: PlayerMatchHistoryPageOut

@@ -1,4 +1,5 @@
 import hmac
+import math
 import secrets
 from datetime import datetime
 from typing import Literal
@@ -6,7 +7,7 @@ from urllib.parse import urlencode
 
 from django.contrib.auth import login, logout
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Count, Q
 from django.http import HttpResponseRedirect
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
@@ -15,7 +16,7 @@ from ninja import Router, Schema, Status
 from ninja.errors import HttpError
 from ninja.security import django_auth
 
-from tracker.models import Player
+from tracker.models import Player, Session
 
 from .auth_services import (
     AuthServiceError,
@@ -148,6 +149,17 @@ class ClubMemberAdminOut(Schema):
     linked_player: LinkedPlayerOut | None = None
 
 
+class ClubMemberListOut(Schema):
+    items: list[ClubMemberAdminOut]
+    total: int
+    pending_count: int = 0
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_previous: bool
+
+
 class ReviewMembershipIn(Schema):
     action: Literal["approve", "reject"]
     role: Literal["member", "admin"] | None = None
@@ -183,6 +195,19 @@ class GlobalUserAdminOut(Schema):
     clubs: list[UserClubBriefOut] = []
 
 
+class GlobalUserListOut(Schema):
+    items: list[GlobalUserAdminOut]
+    total: int
+    total_users: int
+    club_creator_count: int
+    superadmin_count: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_previous: bool
+
+
 class GlobalUserUpdateIn(Schema):
     can_create_clubs: bool | None = None
     is_superuser: bool | None = None
@@ -201,6 +226,16 @@ class GlobalClubAdminOut(Schema):
     player_count: int
     session_count: int
     owners: list[str] = []
+
+
+class GlobalClubListOut(Schema):
+    items: list[GlobalClubAdminOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_previous: bool
 
 
 # ---- Serialization helpers ----
@@ -243,7 +278,9 @@ def _serialize_account(
     )
     linked_by_club = {
         p.club_id: p
-        for p in Player.objects.filter(account=account).only("id", "club_id", "name", "verified")
+        for p in Player.objects.filter(account=account, archived=False).only(
+            "id", "club_id", "name", "verified"
+        )
     }
 
     membership_items = []
@@ -337,7 +374,7 @@ def _link_player_to_account(club: Club, account: Account, player_id: int | None)
             existing.save(update_fields=["account", "verified"])
         return None
 
-    target = Player.objects.filter(club=club, id=player_id).first()
+    target = Player.objects.filter(club=club, id=player_id, archived=False).first()
     if target is None:
         raise HttpError(404, "Player not found in this club.")
 
@@ -658,24 +695,70 @@ def request_join_club(request, slug: str):
     )
 
 
-@router.get("/clubs/{slug}/memberships", auth=django_auth, response=list[ClubMemberAdminOut])
-def list_club_memberships(request, slug: str, status: str | None = None):
+@router.get("/clubs/{slug}/memberships", auth=django_auth, response=ClubMemberListOut)
+def list_club_memberships(
+    request,
+    slug: str,
+    status: str | None = None,
+    q: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+):
     club, _ = require_club_admin(request.user, slug)
+    bounded_page = max(1, page)
+    bounded_size = max(1, min(page_size, 200))
 
-    qs = ClubMembership.objects.filter(club=club).select_related("account")
+    pending_count = ClubMembership.objects.filter(
+        club=club,
+        status=ClubMembership.Status.PENDING,
+    ).count()
+
+    qs = ClubMembership.objects.filter(club=club).select_related("account").order_by(
+        "-created_at", "-id"
+    )
     if status:
         if status not in ClubMembership.Status.values:
             raise HttpError(400, f"Invalid status '{status}'.")
         qs = qs.filter(status=status)
-
-    linked_by_account = {
-        p.account_id: p
-        for p in Player.objects.filter(club=club, account__isnull=False).only(
-            "id", "account_id", "name", "verified"
+    if q and q.strip():
+        term = q.strip()
+        qs = qs.filter(
+            Q(account__email__icontains=term) | Q(account__display_name__icontains=term)
         )
-    }
 
-    return [_serialize_club_member(m, linked_by_account.get(m.account_id)) for m in qs]
+    total = qs.count()
+    total_pages = max(1, math.ceil(total / bounded_size))
+    effective_page = min(bounded_page, total_pages)
+    offset = (effective_page - 1) * bounded_size
+    page_memberships = list(qs[offset : offset + bounded_size])
+
+    account_ids = [m.account_id for m in page_memberships]
+    linked_by_account = (
+        {
+            p.account_id: p
+            for p in Player.objects.filter(
+                club=club,
+                account_id__in=account_ids,
+                archived=False,
+            ).only("id", "account_id", "name", "verified")
+        }
+        if account_ids
+        else {}
+    )
+
+    return ClubMemberListOut(
+        items=[
+            _serialize_club_member(m, linked_by_account.get(m.account_id))
+            for m in page_memberships
+        ],
+        total=total,
+        pending_count=pending_count,
+        page=effective_page,
+        page_size=bounded_size,
+        total_pages=total_pages,
+        has_next=effective_page < total_pages,
+        has_previous=effective_page > 1,
+    )
 
 
 @router.post(
@@ -700,7 +783,11 @@ def review_membership(
         raise HttpError(400, "Club owner membership cannot be modified here.")
 
     with transaction.atomic():
-        linked_player = Player.objects.filter(club=club, account=membership.account).first()
+        linked_player = Player.objects.filter(
+            club=club,
+            account=membership.account,
+            archived=False,
+        ).first()
 
         if payload.action == "approve":
             membership.status = ClubMembership.Status.APPROVED
@@ -773,7 +860,11 @@ def update_club_membership(
 
     membership.role = payload.role
     membership.save(update_fields=["role", "updated_at"])
-    linked_player = Player.objects.filter(club=club, account=membership.account).first()
+    linked_player = Player.objects.filter(
+        club=club,
+        account=membership.account,
+        archived=False,
+    ).first()
     return _serialize_club_member(membership, linked_player)
 
 
@@ -804,18 +895,56 @@ def remove_club_membership(request, slug: str, membership_id: int):
 # ---- Global Superadmin endpoints ----
 
 
-@router.get("/admin/users", auth=django_auth, response=list[GlobalUserAdminOut])
-def list_global_users(request, q: str | None = None):
+@router.get("/admin/users", auth=django_auth, response=GlobalUserListOut)
+def list_global_users(
+    request,
+    q: str | None = None,
+    role_filter: Literal["all", "club_creators", "superadmins", "regular"] = "all",
+    page: int = 1,
+    page_size: int = 25,
+):
     require_superadmin(request.user)
+    bounded_page = max(1, page)
+    bounded_size = max(1, min(page_size, 100))
 
-    qs = Account.objects.prefetch_related("club_memberships__club").order_by(
-        "-is_superuser", "-can_create_clubs", "-date_joined", "email"
+    kpis = Account.objects.aggregate(
+        total_users=Count("id"),
+        club_creator_count=Count("id", filter=Q(is_superuser=True) | Q(can_create_clubs=True)),
+        superadmin_count=Count("id", filter=Q(is_superuser=True)),
     )
+
+    qs = Account.objects.order_by("-is_superuser", "-can_create_clubs", "-date_joined", "email")
+    if role_filter == "superadmins":
+        qs = qs.filter(is_superuser=True)
+    elif role_filter == "club_creators":
+        qs = qs.filter(is_superuser=False, can_create_clubs=True)
+    elif role_filter == "regular":
+        qs = qs.filter(is_superuser=False, can_create_clubs=False)
+
     if q and q.strip():
         term = q.strip()
         qs = qs.filter(Q(email__icontains=term) | Q(display_name__icontains=term))
 
-    return [_serialize_global_user(account) for account in qs]
+    total = qs.count()
+    total_pages = max(1, math.ceil(total / bounded_size))
+    effective_page = min(bounded_page, total_pages)
+    offset = (effective_page - 1) * bounded_size
+    page_accounts = list(
+        qs.prefetch_related("club_memberships__club")[offset : offset + bounded_size]
+    )
+
+    return GlobalUserListOut(
+        items=[_serialize_global_user(account) for account in page_accounts],
+        total=total,
+        total_users=int(kpis["total_users"] or 0),
+        club_creator_count=int(kpis["club_creator_count"] or 0),
+        superadmin_count=int(kpis["superadmin_count"] or 0),
+        page=effective_page,
+        page_size=bounded_size,
+        total_pages=total_pages,
+        has_next=effective_page < total_pages,
+        has_previous=effective_page > 1,
+    )
 
 
 @router.patch("/admin/users/{user_id}", auth=django_auth, response=GlobalUserAdminOut)
@@ -862,47 +991,97 @@ def update_global_user(request, user_id: int, payload: GlobalUserUpdateIn):
     return _serialize_global_user(target)
 
 
-@router.get("/admin/clubs", auth=django_auth, response=list[GlobalClubAdminOut])
-def list_global_clubs(request):
+@router.get("/admin/clubs", auth=django_auth, response=GlobalClubListOut)
+def list_global_clubs(
+    request,
+    q: str | None = None,
+    page: int = 1,
+    page_size: int = 25,
+):
     require_superadmin(request.user)
+    bounded_page = max(1, page)
+    bounded_size = max(1, min(page_size, 100))
 
-    owner_prefetch = Prefetch(
-        "memberships",
-        queryset=ClubMembership.objects.filter(
-            role=ClubMembership.Role.OWNER,
-            status=ClubMembership.Status.APPROVED,
-        ).select_related("account"),
-        to_attr="owner_memberships",
-    )
+    qs = Club.objects.order_by("-is_admin_club", "-created_at", "name", "id")
+    if q and q.strip():
+        term = q.strip()
+        qs = qs.filter(
+            Q(name__icontains=term)
+            | Q(slug__icontains=term)
+            | Q(
+                memberships__role=ClubMembership.Role.OWNER,
+                memberships__status=ClubMembership.Status.APPROVED,
+                memberships__account__email__icontains=term,
+            )
+        ).distinct()
 
-    clubs = (
-        Club.objects.annotate(
-            member_count=Count(
-                "memberships",
-                filter=Q(memberships__status=ClubMembership.Status.APPROVED),
-                distinct=True,
-            ),
-            player_count=Count("players", distinct=True),
-            session_count=Count("sessions", distinct=True),
+    total = qs.count()
+    total_pages = max(1, math.ceil(total / bounded_size))
+    effective_page = min(bounded_page, total_pages)
+    offset = (effective_page - 1) * bounded_size
+    page_clubs = list(qs[offset : offset + bounded_size])
+    club_ids = [c.id for c in page_clubs]
+
+    member_counts: dict[int, int] = {}
+    player_counts: dict[int, int] = {}
+    session_counts: dict[int, int] = {}
+    owners_by_club: dict[int, list[str]] = {cid: [] for cid in club_ids}
+
+    if club_ids:
+        member_counts = dict(
+            ClubMembership.objects.filter(
+                club_id__in=club_ids,
+                status=ClubMembership.Status.APPROVED,
+            )
+            .values("club_id")
+            .annotate(c=Count("id"))
+            .values_list("club_id", "c")
         )
-        .prefetch_related(owner_prefetch)
-        .order_by("-is_admin_club", "-created_at", "name")
-    )
-
-    return [
-        GlobalClubAdminOut(
-            id=club.id,
-            name=club.name,
-            slug=club.slug,
-            max_courts=club.max_courts,
-            timezone=club.timezone,
-            is_admin_club=club.is_admin_club,
-            created_at=club.created_at,
-            member_count=club.member_count,
-            player_count=club.player_count,
-            session_count=club.session_count,
-            owners=[m.account.email for m in club.owner_memberships],
+        player_counts = dict(
+            Player.objects.filter(club_id__in=club_ids, archived=False)
+            .values("club_id")
+            .annotate(c=Count("id"))
+            .values_list("club_id", "c")
         )
-        for club in clubs
-    ]
+        session_counts = dict(
+            Session.objects.filter(club_id__in=club_ids)
+            .values("club_id")
+            .annotate(c=Count("id"))
+            .values_list("club_id", "c")
+        )
+        for cid, owner_email in (
+            ClubMembership.objects.filter(
+                club_id__in=club_ids,
+                role=ClubMembership.Role.OWNER,
+                status=ClubMembership.Status.APPROVED,
+            )
+            .order_by("id")
+            .values_list("club_id", "account__email")
+        ):
+            owners_by_club[cid].append(owner_email)
+
+    return GlobalClubListOut(
+        items=[
+            GlobalClubAdminOut(
+                id=club.id,
+                name=club.name,
+                slug=club.slug,
+                max_courts=club.max_courts,
+                timezone=club.timezone,
+                is_admin_club=club.is_admin_club,
+                created_at=club.created_at,
+                member_count=member_counts.get(club.id, 0),
+                player_count=player_counts.get(club.id, 0),
+                session_count=session_counts.get(club.id, 0),
+                owners=owners_by_club.get(club.id, []),
+            )
+            for club in page_clubs
+        ],
+        total=total,
+        page=effective_page,
+        page_size=bounded_size,
+        total_pages=total_pages,
+        has_next=effective_page < total_pages,
+        has_previous=effective_page > 1,
+    )
 

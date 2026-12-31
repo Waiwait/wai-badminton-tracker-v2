@@ -13,12 +13,14 @@ import type {
   Player,
   PlayerBulkImportResult,
   PlayerImportItem,
+  PlayerListResult,
   PlayerProfile,
   RegenerateQueueResult,
   RemoveInactivePlayersResult,
   ResetSigmaResult,
   SessionInfo,
   SessionListResult,
+  SessionMatchHistoryPage,
   SessionPair,
   SessionPlayer,
   SessionScope,
@@ -99,13 +101,24 @@ export function listMonzoWebhookEvents(
 
 export function listClubPlayers(
   slug: string,
-  params?: { q?: string; unlinked?: boolean }
-): Promise<Player[]> {
+  params?: {
+    q?: string;
+    gender?: Gender;
+    unlinked?: boolean;
+    page?: number;
+    pageSize?: number;
+  }
+): Promise<PlayerListResult> {
   const search = new URLSearchParams();
-  if (params?.q) search.set("q", params.q);
+  if (params?.q?.trim()) search.set("q", params.q.trim());
+  if (params?.gender) search.set("gender", params.gender);
   if (params?.unlinked) search.set("unlinked", "true");
+  if (params?.page) search.set("page", String(params.page));
+  if (params?.pageSize) search.set("page_size", String(params.pageSize));
   const qs = search.toString() ? `?${search.toString()}` : "";
-  return apiFetch<Player[]>(`/api/tracker/clubs/${encodeURIComponent(slug)}/players${qs}`);
+  return apiFetch<PlayerListResult>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/players${qs}`
+  );
 }
 
 export function createClubPlayer(
@@ -260,13 +273,23 @@ export function cancelSessionSignup(uuid: string): Promise<SessionInfo> {
 
 export function getClubPayments(
   slug: string,
-  params: { year: number; month: number; unpaidOnly?: boolean }
+  params: {
+    year: number;
+    month: number;
+    unpaidOnly?: boolean;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }
 ): Promise<PaymentReport> {
   const search = new URLSearchParams({
     year: String(params.year),
     month: String(params.month),
     unpaid_only: String(Boolean(params.unpaidOnly)),
   });
+  if (params.q?.trim()) search.set("q", params.q.trim());
+  if (params.page) search.set("page", String(params.page));
+  if (params.pageSize) search.set("page_size", String(params.pageSize));
   return apiFetch<PaymentReport>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/payments?${search.toString()}`
   );
@@ -293,6 +316,17 @@ export function togglePayment(
 
 export function getSessionState(uuid: string): Promise<SessionState> {
   return apiFetch<SessionState>(`/api/tracker/sessions/${uuid}/state`);
+}
+
+export function getSessionHistory(
+  uuid: string,
+  options?: { page?: number; pageSize?: number }
+): Promise<SessionMatchHistoryPage> {
+  const search = new URLSearchParams();
+  if (options?.page) search.set("page", String(options.page));
+  if (options?.pageSize) search.set("page_size", String(options.pageSize));
+  const qs = search.toString() ? `?${search.toString()}` : "";
+  return apiFetch<SessionMatchHistoryPage>(`/api/tracker/sessions/${uuid}/history${qs}`);
 }
 
 export function getSessionSummary(uuid: string): Promise<SessionSummary> {

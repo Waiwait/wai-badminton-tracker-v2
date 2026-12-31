@@ -374,8 +374,11 @@ def test_club_creation_join_request_and_admin_player_linking(client):
 
     pending_list = client.get("/api/accounts/clubs/london-smash/memberships?status=pending")
     assert pending_list.status_code == 200
-    assert len(pending_list.json()) == 1
-    assert pending_list.json()[0]["email"] == "alice@example.com"
+    pending_payload = pending_list.json()
+    assert pending_payload["total"] == 1
+    assert pending_payload["pending_count"] == 1
+    assert len(pending_payload["items"]) == 1
+    assert pending_payload["items"][0]["email"] == "alice@example.com"
 
     review_resp = post_json(
         client,
@@ -584,19 +587,35 @@ def test_global_admin_panel_access_controls_and_endpoints(client):
         )
         assert client.get("/api/accounts/admin/clubs").status_code == 403
 
-    # Superadmin can list and search users
+    # Superadmin can list, filter, search, and paginate users
     client.force_login(superadmin)
     users_resp = client.get("/api/accounts/admin/users")
     assert users_resp.status_code == 200
-    users_data = users_resp.json()
+    users_payload = users_resp.json()
+    assert users_payload["total"] == 3
+    assert users_payload["total_users"] == 3
+    assert users_payload["club_creator_count"] == 2
+    assert users_payload["superadmin_count"] == 1
+    users_data = users_payload["items"]
     assert len(users_data) == 3
     assert users_data[0]["email"] == "boss@example.com"
     assert users_data[0]["is_superuser"] is True
 
+    # Pagination & role_filter on global users
+    paged_users = client.get("/api/accounts/admin/users?page=2&page_size=2").json()
+    assert paged_users["total"] == 3
+    assert paged_users["total_pages"] == 2
+    assert paged_users["has_previous"] is True
+    assert paged_users["has_next"] is False
+    assert len(paged_users["items"]) == 1
+
+    regular_only = client.get("/api/accounts/admin/users?role_filter=regular").json()
+    assert [u["email"] for u in regular_only["items"]] == ["player@example.com"]
+
     search_resp = client.get("/api/accounts/admin/users?q=creator")
     assert search_resp.status_code == 200
-    assert [u["email"] for u in search_resp.json()] == ["creator@example.com"]
-    assert search_resp.json()[0]["clubs"][0]["club_slug"] == "ace-club"
+    assert [u["email"] for u in search_resp.json()["items"]] == ["creator@example.com"]
+    assert search_resp.json()["items"][0]["clubs"][0]["club_slug"] == "ace-club"
 
     # Superadmin cannot demote or deactivate themselves, or strip can_create_clubs from a superadmin
     assert (
@@ -647,10 +666,12 @@ def test_global_admin_panel_access_controls_and_endpoints(client):
     assert demote.status_code == 200
     assert demote.json()["is_superuser"] is False
 
-    # Superadmin can list all clubs with summary metrics and owners (including seeded admins club)
+    # Superadmin can list, search, and paginate clubs with summary metrics and owners
     clubs_resp = client.get("/api/accounts/admin/clubs")
     assert clubs_resp.status_code == 200
-    clubs_data = clubs_resp.json()
+    clubs_payload = clubs_resp.json()
+    assert clubs_payload["total"] == 2
+    clubs_data = clubs_payload["items"]
     assert len(clubs_data) == 2
     by_slug = {c["slug"]: c for c in clubs_data}
     assert by_slug["admins"]["is_admin_club"] is True
@@ -658,6 +679,9 @@ def test_global_admin_panel_access_controls_and_endpoints(client):
     assert by_slug["ace-club"]["member_count"] == 2
     assert by_slug["ace-club"]["player_count"] == 1
     assert by_slug["ace-club"]["session_count"] == 0
+
+    clubs_search = client.get("/api/accounts/admin/clubs?q=creator@example.com").json()
+    assert [c["slug"] for c in clubs_search["items"]] == ["ace-club"]
     assert by_slug["ace-club"]["owners"] == ["creator@example.com"]
 
 
@@ -964,7 +988,7 @@ def test_deleting_linked_player_removes_link_but_keeps_membership(client):
     assert not Player.objects.filter(id=player.id).exists()
     assert ClubMembership.objects.filter(id=member_m.id).exists()
 
-    members = client.get("/api/accounts/clubs/net-club/memberships").json()
+    members = client.get("/api/accounts/clubs/net-club/memberships").json()["items"]
     member_entry = next(m for m in members if m["id"] == member_m.id)
     assert member_entry["linked_player"] is None
 

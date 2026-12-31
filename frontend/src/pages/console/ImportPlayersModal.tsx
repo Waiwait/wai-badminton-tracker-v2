@@ -114,6 +114,7 @@ export function ImportPlayersModal({ open, onClose, slug }: ImportPlayersModalPr
       }),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "settings"] });
       notify(formatImportSummary(result));
       if (result.errors.length === 0) {
         handleClose();

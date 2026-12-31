@@ -4,9 +4,11 @@ import type {
   AuthConfig,
   ClubInvite,
   ClubMemberAdmin,
+  ClubMemberListResult,
   ClubSummary,
-  GlobalClubAdmin,
+  GlobalClubListResult,
   GlobalUserAdmin,
+  GlobalUserListResult,
   InviteInfo,
   Membership,
 } from "./types";
@@ -95,10 +97,30 @@ export function requestJoinClub(slug: string): Promise<Membership> {
 
 export function listClubMemberships(
   slug: string,
-  status?: "pending" | "approved" | "rejected"
-): Promise<ClubMemberAdmin[]> {
-  const qs = status ? `?status=${status}` : "";
-  return apiFetch<ClubMemberAdmin[]>(`/api/accounts/clubs/${encodeURIComponent(slug)}/memberships${qs}`);
+  params?:
+    | "pending"
+    | "approved"
+    | "rejected"
+    | {
+        status?: "pending" | "approved" | "rejected";
+        q?: string;
+        page?: number;
+        pageSize?: number;
+      }
+): Promise<ClubMemberListResult> {
+  const search = new URLSearchParams();
+  if (typeof params === "string") {
+    search.set("status", params);
+  } else if (params) {
+    if (params.status) search.set("status", params.status);
+    if (params.q?.trim()) search.set("q", params.q.trim());
+    if (params.page) search.set("page", String(params.page));
+    if (params.pageSize) search.set("page_size", String(params.pageSize));
+  }
+  const qs = search.toString() ? `?${search.toString()}` : "";
+  return apiFetch<ClubMemberListResult>(
+    `/api/accounts/clubs/${encodeURIComponent(slug)}/memberships${qs}`
+  );
 }
 
 export function reviewMembership(
@@ -147,9 +169,21 @@ export function removeClubMember(
   );
 }
 
-export function listGlobalUsers(q?: string): Promise<GlobalUserAdmin[]> {
-  const qs = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
-  return apiFetch<GlobalUserAdmin[]>(`/api/accounts/admin/users${qs}`);
+export function listGlobalUsers(params?: {
+  q?: string;
+  roleFilter?: "all" | "club_creators" | "superadmins" | "regular";
+  page?: number;
+  pageSize?: number;
+}): Promise<GlobalUserListResult> {
+  const search = new URLSearchParams();
+  if (params?.q?.trim()) search.set("q", params.q.trim());
+  if (params?.roleFilter && params.roleFilter !== "all") {
+    search.set("role_filter", params.roleFilter);
+  }
+  if (params?.page) search.set("page", String(params.page));
+  if (params?.pageSize) search.set("page_size", String(params.pageSize));
+  const qs = search.toString() ? `?${search.toString()}` : "";
+  return apiFetch<GlobalUserListResult>(`/api/accounts/admin/users${qs}`);
 }
 
 export function updateGlobalUser(
@@ -163,6 +197,15 @@ export function updateGlobalUser(
   return apiPatch<GlobalUserAdmin>(`/api/accounts/admin/users/${userId}`, payload);
 }
 
-export function listGlobalClubs(): Promise<GlobalClubAdmin[]> {
-  return apiFetch<GlobalClubAdmin[]>("/api/accounts/admin/clubs");
+export function listGlobalClubs(params?: {
+  q?: string;
+  page?: number;
+  pageSize?: number;
+}): Promise<GlobalClubListResult> {
+  const search = new URLSearchParams();
+  if (params?.q?.trim()) search.set("q", params.q.trim());
+  if (params?.page) search.set("page", String(params.page));
+  if (params?.pageSize) search.set("page_size", String(params.pageSize));
+  const qs = search.toString() ? `?${search.toString()}` : "";
+  return apiFetch<GlobalClubListResult>(`/api/accounts/admin/clubs${qs}`);
 }

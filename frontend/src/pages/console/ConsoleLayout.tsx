@@ -48,9 +48,9 @@ export function ConsoleLayout() {
   const isMember = isMemberOf(slug);
   const isAdmin = isAdminOf(slug);
 
-  const { data: pendingMemberships = [] } = useQuery({
-    queryKey: ["club", slug, "memberships", "pending"],
-    queryFn: () => listClubMemberships(slug, "pending"),
+  const { data: pendingMembershipsPage } = useQuery({
+    queryKey: ["club", slug, "memberships", "pending-count"],
+    queryFn: () => listClubMemberships(slug, { status: "pending", pageSize: 1 }),
     enabled: isAdmin,
     refetchInterval: 30_000,
   });
@@ -77,6 +77,9 @@ export function ConsoleLayout() {
     (m) => !m.club.is_admin_club || m.club.slug === slug
   );
 
+  const pendingBadgeCount =
+    pendingMembershipsPage?.pending_count ?? pendingMembershipsPage?.total ?? 0;
+
   const navItems = isAdmin
     ? [
         { to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 },
@@ -84,7 +87,7 @@ export function ConsoleLayout() {
           to: `/c/${slug}/members`,
           label: "Members",
           icon: Users,
-          badge: pendingMemberships.length,
+          badge: pendingBadgeCount,
         },
         { to: `/c/${slug}/player`, label: "Player", icon: User, badge: 0 },
         { to: `/c/${slug}/settings`, label: "Settings", icon: Settings, badge: 0 },

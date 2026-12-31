@@ -64,7 +64,8 @@ def test_club_settings_roster_and_tenant_isolation(client):
     post_json(client, "/api/tracker/clubs/club-a/players", {"name": "Bob", "gender": "M"})
     listed = client.get("/api/tracker/clubs/club-a/players?q=ali&unlinked=true")
     assert listed.status_code == 200
-    assert [p["name"] for p in listed.json()] == ["Alice"]
+    assert listed.json()["total"] == 1
+    assert [p["name"] for p in listed.json()["items"]] == ["Alice"]
 
     # Update player rating
     upd = patch_json(client, f"/api/tracker/clubs/club-a/players/{p1_id}", {"mu": "31.00"})
@@ -1460,8 +1461,9 @@ def test_finish_match_tracks_rating_deltas_and_player_profile_api(client):
     assert data["has_linked_player"] is True
     assert data["linked_player_id"] == alice.id
     assert data["player"]["id"] == alice.id
-    # Bob won both m1 and m2 so he overtook Alice for #1 (black_diamond); Alice is now #2 (black)
-    assert data["player"]["skill_tier"] == "black"
+    # Alice is female so her hidden +4.00 club-tier boost keeps her #1 (black_diamond)
+    # even after Bob's wins pushed his raw mu slightly above hers.
+    assert data["player"]["skill_tier"] == "black_diamond"
     assert data["player"]["games_played"] == 2
     assert data["player"]["wins"] == 1
     assert data["player"]["losses"] == 1
@@ -1473,6 +1475,11 @@ def test_finish_match_tracks_rating_deltas_and_player_profile_api(client):
     assert [pt["match_id"] for pt in data["rating_history"]] == [m1.id, m2.id]
     assert Decimal(data["rating_history"][0]["mu_delta"]) > Decimal("0.00")
     assert Decimal(data["rating_history"][1]["mu_delta"]) < Decimal("0.00")
+
+    # Session-level rating history has one summary point per session (s1 then s2)
+    assert [pt["session_id"] for pt in data["session_rating_history"]] == [s1.id, s2.id]
+    assert data["session_rating_history"][0]["games"] == 1
+    assert data["session_rating_history"][1]["games"] == 1
 
     # Paginated match history is most-recent first (m3, m2 on page 1; m1 on page 2)
     assert data["matches"]["total"] == 3
@@ -1516,14 +1523,14 @@ def test_finish_match_tracks_rating_deltas_and_player_profile_api(client):
     admin_view = client.get(f"/api/tracker/clubs/ranked/player-profile?player_id={bob.id}")
     assert admin_view.status_code == 200
     assert admin_view.json()["player"]["id"] == bob.id
-    assert admin_view.json()["player"]["skill_tier"] == "black_diamond"
+    assert admin_view.json()["player"]["skill_tier"] == "black"
     assert admin_view.json()["is_admin"] is True
 
     players_resp = client.get("/api/tracker/clubs/ranked/players")
     assert players_resp.status_code == 200
-    tiers_by_id = {p["id"]: p["skill_tier"] for p in players_resp.json()}
-    assert tiers_by_id[bob.id] == "black_diamond"
-    assert tiers_by_id[alice.id] == "black"
+    tiers_by_id = {p["id"]: p["skill_tier"] for p in players_resp.json()["items"]}
+    assert tiers_by_id[alice.id] == "black_diamond"
+    assert tiers_by_id[bob.id] == "black"
     assert tiers_by_id[players[-1].id] == "green"
 
     state_resp = client.get(f"/api/tracker/sessions/{s2.uuid}/state")
@@ -1533,3 +1540,338 @@ def test_finish_match_tracks_rating_deltas_and_player_profile_api(client):
     summary_resp = client.get(f"/api/tracker/sessions/{s2.uuid}/summary")
     assert summary_resp.status_code == 200
     assert summary_resp.json()["leaderboard"][0]["skill_tier"] is not None
+
+
+@pytest.mark.django_db
+def test_female_hidden_rating_boost_applies_to_club_skill_tiers_only(client):
+    from decimal import Decimal
+
+    from tracker.services import compute_club_skill_tiers
+
+    club, owner = _setup_club_with_owner("boost", "owner@boost.com")
+    # 20 players: 19 men descending from 38..20, and 1 woman at mu=35.00
+    # With hidden +4.00 boost, her effective mu is 39.00 -> #1 (black_diamond),
+    # while her stored/displayed mu remains 35.00.
+    woman = Player.objects.create(
+        club=club,
+        name="Top Woman",
+        gender=Player.Gender.FEMALE,
+        mu=Decimal("35.00"),
+    )
+    top_man = Player.objects.create(
+        club=club,
+        name="Top Man",
+        gender=Player.Gender.MALE,
+        mu=Decimal("38.00"),
+    )
+    for idx in range(18):
+        Player.objects.create(
+            club=club,
+            name=f"Man {idx:02d}",
+            gender=Player.Gender.MALE,
+            mu=Decimal(f"{37 - idx}.00"),
+        )
+
+    tiers = compute_club_skill_tiers(club.id)
+    assert tiers[woman.id] == "black_diamond"
+    assert tiers[top_man.id] == "black"
+
+    # Stored and API-returned mu are NOT mutated by the hidden boost
+    woman.refresh_from_db()
+    assert woman.mu == Decimal("35.00")
+    client.force_login(owner)
+    resp = client.get("/api/tracker/clubs/boost/players?q=Top+Woman")
+    assert resp.status_code == 200
+    item = resp.json()["items"][0]
+    assert item["mu"] == "35.00"
+    assert item["skill_tier"] == "black_diamond"
+
+
+@pytest.mark.django_db
+def test_player_soft_archiving_preserves_history_and_allows_name_reuse(client):
+    from decimal import Decimal
+
+    from tracker.models import Court, Match, MatchParticipant, MatchTeam
+
+    club, owner = _setup_club_with_owner("archive", "owner@archive.com")
+    club.session_signups_enabled = True
+    club.payments_enabled = True
+    club.save(update_fields=["session_signups_enabled", "payments_enabled"])
+
+    member_acct = Account.objects.create_user(email="past@archive.com", password=None)
+    ClubMembership.objects.create(
+        club=club,
+        account=member_acct,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+
+    with_history = Player.objects.create(
+        club=club,
+        name="Veteran",
+        gender=Player.Gender.MALE,
+        mu=Decimal("32.00"),
+        account=member_acct,
+        verified=True,
+    )
+    teammate = Player.objects.create(club=club, name="Partner", gender=Player.Gender.FEMALE)
+    opp1 = Player.objects.create(club=club, name="Opp1", gender=Player.Gender.MALE)
+    opp2 = Player.objects.create(club=club, name="Opp2", gender=Player.Gender.FEMALE)
+    unused_player = Player.objects.create(club=club, name="TypoPlayer", gender=Player.Gender.MALE)
+
+    session = Session.objects.create(
+        club=club,
+        venue="Hall",
+        active=False,
+        payments_enabled=True,
+        price=Decimal("7.50"),
+    )
+    court = Court.objects.create(session=session, number=1, active=True)
+    for p in (with_history, teammate, opp1, opp2):
+        PlayerSession.objects.create(session=session, player=p, games_played=1, paid=True)
+
+    match = Match.objects.create(court=court, finished=True)
+    t1 = MatchTeam.objects.create(match=match, team_number=1, score=21, is_winner=True)
+    t2 = MatchTeam.objects.create(match=match, team_number=2, score=15, is_winner=False)
+    MatchParticipant.objects.bulk_create(
+        [
+            MatchParticipant(match_team=t1, player=with_history),
+            MatchParticipant(match_team=t1, player=teammate),
+            MatchParticipant(match_team=t2, player=opp1),
+            MatchParticipant(match_team=t2, player=opp2),
+        ]
+    )
+
+    client.force_login(owner)
+
+    # Deleting a player with match/session history soft-archives them
+    del_hist = client.delete(f"/api/tracker/clubs/archive/players/{with_history.id}")
+    assert del_hist.status_code == 200
+    assert del_hist.json()["archived"] is True
+
+    with_history.refresh_from_db()
+    assert with_history.archived is True
+    assert with_history.account_id is None
+    assert with_history.verified is False
+
+    # Past match still has all 4 participants intact!
+    assert MatchParticipant.objects.filter(match_team__match=match).count() == 4
+    # Payment report still includes the historical paid session for Veteran
+    pay = client.get(
+        f"/api/tracker/clubs/archive/payments?year={session.date.year}&month={session.date.month}"
+    ).json()
+    assert any(r["name"] == "Veteran" for r in pay["players"])
+
+    # Archived player is hidden from active roster and club settings player_count
+    roster = client.get("/api/tracker/clubs/archive/players").json()
+    assert "Veteran" not in [p["name"] for p in roster["items"]]
+
+    # Name can be reused by a newly created active player
+    recreated = post_json(
+        client,
+        "/api/tracker/clubs/archive/players",
+        {"name": "Veteran", "gender": "M"},
+    )
+    assert recreated.status_code == 201
+    assert recreated.json()["id"] != with_history.id
+
+    # Deleting a player with zero history hard-deletes them
+    del_unused = client.delete(f"/api/tracker/clubs/archive/players/{unused_player.id}")
+    assert del_unused.status_code == 200
+    assert del_unused.json()["archived"] is False
+    assert not Player.objects.filter(id=unused_player.id).exists()
+
+
+@pytest.mark.django_db
+def test_players_payments_and_session_history_pagination_and_live_cap(client):
+    from decimal import Decimal
+
+    from tracker.models import Court, Match, MatchParticipant, MatchTeam
+    from tracker.services import SESSION_STATE_HISTORY_LIMIT
+
+    club, owner = _setup_club_with_owner("scale", "owner@scale.com")
+    club.session_signups_enabled = True
+    club.payments_enabled = True
+    club.save(update_fields=["session_signups_enabled", "payments_enabled"])
+
+    players = [
+        Player.objects.create(
+            club=club,
+            name=f"Member {i:02d}",
+            gender="F" if i % 2 == 0 else "M",
+            mu=Decimal("25.00"),
+            sigma=Decimal("3.00") if i < 3 else Decimal("4.00"),
+        )
+        for i in range(1, 16)
+    ]
+
+    session = Session.objects.create(
+        club=club,
+        venue="Big Hall",
+        active=True,
+        payments_enabled=True,
+        price=Decimal("8.00"),
+    )
+    court = Court.objects.create(session=session, number=1, active=True)
+    for idx, p in enumerate(players):
+        PlayerSession.objects.create(
+            session=session,
+            player=p,
+            games_played=1,
+            paid=(idx % 3 == 0),  # 5 paid, 10 unpaid
+        )
+
+    # Create 55 finished matches (> SESSION_STATE_HISTORY_LIMIT of 50)
+    for _ in range(55):
+        m = Match.objects.create(court=court, finished=True)
+        t1 = MatchTeam.objects.create(match=m, team_number=1, score=21, is_winner=True)
+        t2 = MatchTeam.objects.create(match=m, team_number=2, score=18, is_winner=False)
+        MatchParticipant.objects.bulk_create(
+            [
+                MatchParticipant(match_team=t1, player=players[0]),
+                MatchParticipant(match_team=t1, player=players[1]),
+                MatchParticipant(match_team=t2, player=players[2]),
+                MatchParticipant(match_team=t2, player=players[3]),
+            ]
+        )
+
+    client.force_login(owner)
+
+    # 1. Club settings reports exact active player_count and players_needing_sigma_reset
+    settings_data = client.get("/api/tracker/clubs/scale/settings").json()
+    assert settings_data["player_count"] == 15
+    assert settings_data["players_needing_sigma_reset"] == 2
+
+    # 2. Club players pagination + gender filter
+    p_page1 = client.get("/api/tracker/clubs/scale/players?page=1&page_size=5").json()
+    assert p_page1["total"] == 15
+    assert p_page1["total_pages"] == 3
+    assert p_page1["has_next"] is True
+    assert len(p_page1["items"]) == 5
+
+    women_only = client.get("/api/tracker/clubs/scale/players?gender=F&page_size=50").json()
+    assert women_only["total"] == 7
+    assert all(p["gender"] == "F" for p in women_only["items"])
+
+    # 3. Payments report pagination + search + global total_unpaid across all pages
+    pay_p1 = client.get(
+        f"/api/tracker/clubs/scale/payments?year={session.date.year}&month={session.date.month}&page=1&page_size=5"
+    ).json()
+    assert pay_p1["total_players"] == 15
+    assert pay_p1["total_unpaid"] == 10
+    assert pay_p1["total_pages"] == 3
+    assert pay_p1["has_next"] is True
+    assert len(pay_p1["players"]) == 5
+
+    pay_search = client.get(
+        f"/api/tracker/clubs/scale/payments?year={session.date.year}&month={session.date.month}&q=Member+04"
+    ).json()
+    assert pay_search["total_players"] == 1
+    assert [r["name"] for r in pay_search["players"]] == ["Member 04"]
+
+    # 4. Live session state caps history at 50 while exposing history_total=55
+    state = client.get(f"/api/tracker/sessions/{session.uuid}/state").json()
+    assert state["history_total"] == 55
+    assert len(state["history"]) == SESSION_STATE_HISTORY_LIMIT
+
+    # 5. Paginated /history endpoint lets viewers browse all 55 matches
+    hist_p3 = client.get(
+        f"/api/tracker/sessions/{session.uuid}/history?page=3&page_size=25"
+    ).json()
+    assert hist_p3["total"] == 55
+    assert hist_p3["total_pages"] == 3
+    assert hist_p3["has_previous"] is True
+    assert hist_p3["has_next"] is False
+    assert len(hist_p3["items"]) == 5
+
+
+@pytest.mark.django_db
+def test_retention_cleanup_for_ephemeral_tables_and_management_command():
+    from datetime import timedelta
+    from decimal import Decimal
+    from io import StringIO
+
+    from django.core.management import call_command
+    from django.utils import timezone
+
+    from accounts.models import EmailLoginChallenge
+    from tracker.models import MonzoWebhookEvent, UpcomingMatch
+
+    club, _ = _setup_club_with_owner("clean", "owner@clean.com")
+    now = timezone.now()
+
+    # 1. Ending a session automatically deletes leftover UpcomingMatch rows
+    sess = Session.objects.create(club=club, venue="Hall", active=True)
+    UpcomingMatch.objects.create(
+        session=sess,
+        value=Decimal("10.000"),
+        team1_player_ids=[1, 2],
+        team2_player_ids=[3, 4],
+        queue_number=0,
+    )
+    sess.active = False
+    sess.save()
+    assert UpcomingMatch.objects.filter(session=sess).count() == 0
+
+    # Recreate an orphaned UpcomingMatch on an already-ended session to test the command
+    UpcomingMatch.objects.create(
+        session=sess,
+        value=Decimal("9.000"),
+        team1_player_ids=[1, 2],
+        team2_player_ids=[3, 4],
+        queue_number=0,
+    )
+
+    # 2. Old vs recent EmailLoginChallenge rows
+    old_ch = EmailLoginChallenge.objects.create(
+        email="old@clean.com",
+        token_hash="a" * 64,
+        code_hash="b" * 64,
+        expires_at=now - timedelta(hours=30),
+    )
+    fresh_ch = EmailLoginChallenge.objects.create(
+        email="fresh@clean.com",
+        token_hash="c" * 64,
+        code_hash="d" * 64,
+        expires_at=now + timedelta(minutes=10),
+    )
+
+    # 3. Old vs recent MonzoWebhookEvent rows
+    old_ignored = MonzoWebhookEvent.objects.create(
+        club=club,
+        monzo_transaction_id="tx_old_ign",
+        status=MonzoWebhookEvent.Status.IGNORED,
+    )
+    MonzoWebhookEvent.objects.filter(pk=old_ignored.pk).update(
+        received_at=now - timedelta(days=45)
+    )
+
+    recent_matched = MonzoWebhookEvent.objects.create(
+        club=club,
+        monzo_transaction_id="tx_rec_mat",
+        status=MonzoWebhookEvent.Status.MATCHED,
+    )
+    MonzoWebhookEvent.objects.filter(pk=recent_matched.pk).update(
+        received_at=now - timedelta(days=60)
+    )
+
+    very_old_matched = MonzoWebhookEvent.objects.create(
+        club=club,
+        monzo_transaction_id="tx_old_mat",
+        status=MonzoWebhookEvent.Status.MATCHED,
+    )
+    MonzoWebhookEvent.objects.filter(pk=very_old_matched.pk).update(
+        received_at=now - timedelta(days=200)
+    )
+
+    out = StringIO()
+    call_command("cleanup_stale_data", stdout=out)
+
+    assert not EmailLoginChallenge.objects.filter(pk=old_ch.pk).exists()
+    assert EmailLoginChallenge.objects.filter(pk=fresh_ch.pk).exists()
+    assert not MonzoWebhookEvent.objects.filter(pk=old_ignored.pk).exists()
+    assert MonzoWebhookEvent.objects.filter(pk=recent_matched.pk).exists()
+    assert not MonzoWebhookEvent.objects.filter(pk=very_old_matched.pk).exists()
+    assert UpcomingMatch.objects.filter(session=sess).count() == 0
+    assert "Cleanup complete" in out.getvalue()
+

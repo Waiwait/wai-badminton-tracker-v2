@@ -3,7 +3,6 @@ import { RotateCcw } from "lucide-react";
 
 import { ApiError } from "@/api/client";
 import { resetClubPlayersSigma } from "@/api/tracker";
-import type { Player } from "@/api/types";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
@@ -12,19 +11,25 @@ interface ResetSigmaModalProps {
   open: boolean;
   onClose: () => void;
   slug: string;
-  players: Player[];
+  playerCount: number;
+  playersNeedingReset: number;
 }
 
-export function ResetSigmaModal({ open, onClose, slug, players }: ResetSigmaModalProps) {
+export function ResetSigmaModal({
+  open,
+  onClose,
+  slug,
+  playerCount,
+  playersNeedingReset,
+}: ResetSigmaModalProps) {
   const queryClient = useQueryClient();
   const { notify } = useToast();
-
-  const playersToUpdate = players.filter((p) => Number(p.sigma ?? "4.00") !== 4);
 
   const resetMutation = useMutation({
     mutationFn: () => resetClubPlayersSigma(slug, "4.00"),
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "settings"] });
       if (res.updated_count === 0) {
         notify(`All ${res.total_players} club players already have σ = ${res.sigma}`);
       } else {
@@ -49,11 +54,11 @@ export function ResetSigmaModal({ open, onClose, slug, players }: ResetSigmaModa
       <div className="space-y-4">
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 p-3.5 space-y-1.5 text-sm">
           <p className="font-medium text-slate-900 dark:text-slate-100 tabular-nums">
-            {players.length === 0
+            {playerCount === 0
               ? "There are no players in this club yet."
-              : playersToUpdate.length === 0
-                ? `All ${players.length} club player${players.length === 1 ? "" : "s"} already have σ = 4.00.`
-                : `${playersToUpdate.length} of ${players.length} player${players.length === 1 ? "" : "s"} will have σ reset to 4.00.`}
+              : playersNeedingReset === 0
+                ? `All ${playerCount} club player${playerCount === 1 ? "" : "s"} already have σ = 4.00.`
+                : `${playersNeedingReset} of ${playerCount} player${playerCount === 1 ? "" : "s"} will have σ reset to 4.00.`}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             All skill strength (μ) ratings remain unchanged. Resetting σ to 4.00 lets ratings adjust
@@ -67,7 +72,7 @@ export function ResetSigmaModal({ open, onClose, slug, players }: ResetSigmaModa
           </Button>
           <Button
             type="button"
-            disabled={players.length === 0 || playersToUpdate.length === 0}
+            disabled={playerCount === 0 || playersNeedingReset === 0}
             loading={resetMutation.isPending}
             onClick={() => resetMutation.mutate()}
           >

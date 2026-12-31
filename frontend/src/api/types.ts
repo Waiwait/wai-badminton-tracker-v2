@@ -73,6 +73,19 @@ export interface GlobalUserAdmin {
   clubs: UserClubBrief[];
 }
 
+export interface GlobalUserListResult {
+  items: GlobalUserAdmin[];
+  total: number;
+  total_users: number;
+  club_creator_count: number;
+  superadmin_count: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
+}
+
 export interface GlobalClubAdmin {
   id: number;
   name: string;
@@ -85,6 +98,16 @@ export interface GlobalClubAdmin {
   player_count: number;
   session_count: number;
   owners: string[];
+}
+
+export interface GlobalClubListResult {
+  items: GlobalClubAdmin[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
 }
 
 export interface AuthConfig {
@@ -100,6 +123,17 @@ export interface ClubMemberAdmin {
   role: "owner" | "admin" | "member";
   status: "pending" | "approved" | "rejected";
   linked_player: LinkedPlayer | null;
+}
+
+export interface ClubMemberListResult {
+  items: ClubMemberAdmin[];
+  total: number;
+  pending_count: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
 }
 
 export type PaymentMethod = "" | "manual" | "monzo";
@@ -126,6 +160,8 @@ export interface ClubSettings {
   monzo_account_id?: string;
   monzo_webhook_id?: string;
   monzo_last_webhook_at?: string | null;
+  player_count?: number;
+  players_needing_sigma_reset?: number;
 }
 
 export interface MonzoWebhookRegisterResult {
@@ -158,6 +194,16 @@ export interface Player {
   skill_tier?: SkillTier | null;
   account_id: number | null;
   verified: boolean;
+}
+
+export interface PlayerListResult {
+  items: Player[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
 }
 
 export interface PlayerImportItem {
@@ -308,6 +354,13 @@ export interface PaymentReport {
   month: number;
   sessions: PaymentSessionHeader[];
   players: PaymentPlayerRow[];
+  total_players?: number;
+  total_unpaid?: number;
+  page?: number;
+  page_size?: number;
+  total_pages?: number;
+  has_next?: boolean;
+  has_previous?: boolean;
 }
 
 export interface PlayerBrief {
@@ -382,6 +435,16 @@ export interface MatchHistoryItem {
   winner_team: number | null;
 }
 
+export interface SessionMatchHistoryPage {
+  items: MatchHistoryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
+}
+
 export interface SessionState {
   session: SessionInfo;
   is_admin: boolean;
@@ -393,6 +456,7 @@ export interface SessionState {
   paused_players: SessionPlayer[];
   pairs: SessionPair[];
   history: MatchHistoryItem[];
+  history_total?: number;
 }
 
 export interface FinishMatchResult {
@@ -465,6 +529,17 @@ export interface RatingHistoryPoint {
   won: boolean | null;
 }
 
+export interface SessionRatingHistoryPoint {
+  session_id: number;
+  session_uuid: string;
+  session_date: string;
+  session_venue: string;
+  games: number;
+  mu_start: string;
+  mu_end: string;
+  mu_delta: string;
+}
+
 export interface PlayerMatchHistoryItem {
   match_id: number;
   session_id: number;
@@ -503,5 +578,6 @@ export interface PlayerProfile {
   linked_player_id: number | null;
   player: PlayerProfileSummary | null;
   rating_history: RatingHistoryPoint[];
+  session_rating_history?: SessionRatingHistoryPoint[];
   matches: PlayerMatchHistoryPage;
 }
