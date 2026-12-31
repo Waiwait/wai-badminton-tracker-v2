@@ -14,7 +14,7 @@ Multi-club badminton session tracker, matchmaking engine, and mobile-first club 
 ├── backend/
 │   ├── config/          # Django settings, Ninja API root (/api/health, /api/docs), SPA fallback
 │   ├── accounts/        # Auth, Club, ClubMembership (multi-tenant layer)
-│   ├── tracker/         # Sessions, Courts, Matches, Queue, Payments
+│   ├── tracker/         # Sessions, Courts, Matches, Queue, Player Profiles, Payments
 │   ├── engine/          # Pure Python matchmaking & OpenSkill (framework-agnostic)
 │   └── tests/           # Cross-app API smoke tests
 ├── frontend/

@@ -1,5 +1,7 @@
 export type Gender = "M" | "F";
 
+export type SkillTier = "black_diamond" | "black" | "red" | "blue" | "green";
+
 export interface ClubSummary {
   id: number;
   name: string;
@@ -153,6 +155,7 @@ export interface Player {
   gender: Gender;
   mu: string | null;
   sigma: string | null;
+  skill_tier?: SkillTier | null;
   account_id: number | null;
   verified: boolean;
 }
@@ -218,6 +221,7 @@ export interface SessionSignedUpPlayer {
   player_id: number;
   name: string;
   gender: Gender;
+  skill_tier?: SkillTier | null;
   player_session_id?: number | null;
   paid?: boolean | null;
   payment_method?: PaymentMethod | null;
@@ -292,6 +296,7 @@ export interface PaymentCell {
 export interface PaymentPlayerRow {
   player_id: number;
   name: string;
+  skill_tier?: SkillTier | null;
   sessions_attended: number;
   unpaid_sessions: number;
   cells: PaymentCell[];
@@ -310,6 +315,7 @@ export interface PlayerBrief {
   name: string;
   gender: Gender;
   mu: string | null;
+  skill_tier?: SkillTier | null;
 }
 
 export interface SessionPlayer {
@@ -318,6 +324,7 @@ export interface SessionPlayer {
   name: string;
   gender: Gender;
   mu: string | null;
+  skill_tier?: SkillTier | null;
   games_played: number;
   games_skipped: number;
   pause: boolean;
@@ -354,9 +361,11 @@ export interface SessionPair {
   player1_session_id: number;
   player1_name: string;
   player1_gender: Gender;
+  player1_skill_tier?: SkillTier | null;
   player2_session_id: number | null;
   player2_name: string | null;
   player2_gender: Gender | null;
+  player2_skill_tier?: SkillTier | null;
   required_gender: Gender | null;
 }
 
@@ -417,6 +426,7 @@ export interface PlayerSummaryRow {
   player_id: number;
   name: string;
   gender: Gender;
+  skill_tier?: SkillTier | null;
   games: number;
   wins: number;
   losses: number;
@@ -426,4 +436,72 @@ export interface PlayerSummaryRow {
 export interface SessionSummary {
   session: SessionInfo;
   leaderboard: PlayerSummaryRow[];
+}
+
+export interface PlayerProfileSummary {
+  id: number;
+  name: string;
+  gender: Gender;
+  mu: string;
+  sigma: string;
+  skill_tier: SkillTier;
+  games_played: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  recent_mu_delta: string | null;
+}
+
+export interface RatingHistoryPoint {
+  match_id: number;
+  session_id: number;
+  session_uuid: string;
+  session_date: string;
+  session_venue: string;
+  played_at: string;
+  mu_before: string;
+  mu_after: string;
+  mu_delta: string;
+  won: boolean | null;
+}
+
+export interface PlayerMatchHistoryItem {
+  match_id: number;
+  session_id: number;
+  session_uuid: string;
+  session_date: string;
+  session_venue: string;
+  court_number: number;
+  started_at: string;
+  finished_at: string | null;
+  cancelled: boolean;
+  player_team: 1 | 2;
+  outcome: "win" | "loss" | "draw" | "cancelled";
+  team1: PlayerBrief[];
+  team2: PlayerBrief[];
+  team1_score: number;
+  team2_score: number;
+  mu_before: string | null;
+  mu_after: string | null;
+  mu_delta: string | null;
+}
+
+export interface PlayerMatchHistoryPage {
+  items: PlayerMatchHistoryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
+}
+
+export interface PlayerProfile {
+  club_slug: string;
+  is_admin: boolean;
+  has_linked_player: boolean;
+  linked_player_id: number | null;
+  player: PlayerProfileSummary | null;
+  rating_history: RatingHistoryPoint[];
+  matches: PlayerMatchHistoryPage;
 }

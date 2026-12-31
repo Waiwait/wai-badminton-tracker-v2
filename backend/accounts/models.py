@@ -197,7 +197,7 @@ class Club(models.Model):
     )
     payments_enabled = models.BooleanField(
         default=False,
-        help_text="Enable the Payments tab and session fee tracking (requires sign-ups enabled).",
+        help_text="Enable the Payments tab in Members and session fee tracking (requires sign-ups enabled).",
     )
 
     # Optional Monzo.me & webhook session payment settings (cascades under payments_enabled)

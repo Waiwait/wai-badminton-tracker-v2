@@ -13,6 +13,7 @@ import type {
   Player,
   PlayerBulkImportResult,
   PlayerImportItem,
+  PlayerProfile,
   RegenerateQueueResult,
   RemoveInactivePlayersResult,
   ResetSigmaResult,
@@ -168,6 +169,20 @@ export function removeInactiveClubPlayers(
   return apiPost<RemoveInactivePlayersResult>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/players/remove-inactive`,
     payload ?? { months: 6 }
+  );
+}
+
+export function getPlayerProfile(
+  slug: string,
+  options?: { playerId?: number | null; page?: number; pageSize?: number }
+): Promise<PlayerProfile> {
+  const search = new URLSearchParams();
+  if (options?.playerId != null) search.set("player_id", String(options.playerId));
+  if (options?.page) search.set("page", String(options.page));
+  if (options?.pageSize) search.set("page_size", String(options.pageSize));
+  const qs = search.toString() ? `?${search.toString()}` : "";
+  return apiFetch<PlayerProfile>(
+    `/api/tracker/clubs/${encodeURIComponent(slug)}/player-profile${qs}`
   );
 }
 

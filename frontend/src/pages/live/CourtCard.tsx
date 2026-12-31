@@ -109,6 +109,7 @@ export function CourtCard({
                 name={p.name}
                 gender={p.gender}
                 mu={isAdmin ? p.mu : null}
+                skillTier={p.skill_tier}
                 className="w-full"
               />
             ))}
@@ -125,6 +126,7 @@ export function CourtCard({
                 name={p.name}
                 gender={p.gender}
                 mu={isAdmin ? p.mu : null}
+                skillTier={p.skill_tier}
                 className="w-full justify-end"
               />
             ))}

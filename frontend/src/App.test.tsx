@@ -1071,13 +1071,14 @@ describe("Session member sign-up and upcoming/past filtering", () => {
 
     // Regular approved member lands directly on club sessions page
     expect(await screen.findByText("Friday Hall")).toBeInTheDocument();
-    // Interactive roster box is collapsed by default; clicking expands the player list
+    // Interactive sign-ups box is collapsed by default; clicking expands the sign-ups list
     expect(screen.queryByText("Bob")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /toggle signed-up players \(1\/16\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: /toggle sign-ups \(1\/16\)/i }));
     expect(screen.getByText("Bob")).toBeInTheDocument();
-    // Admin-only actions and nav links are hidden
+    // Admin-only actions and nav links are hidden, while Player tab is visible to members
     expect(screen.queryByRole("button", { name: /schedule session/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /payments/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /members/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /player/i }).length).toBeGreaterThanOrEqual(1);
 
     // Sign up for Friday session
     fireEvent.click(screen.getByRole("button", { name: /^sign up$/i }));
@@ -1250,7 +1251,7 @@ describe("Session member sign-up and upcoming/past filtering", () => {
     fireEvent.change(screen.getByLabelText("Start time (optional)"), {
       target: { value: "19:30" },
     });
-    fireEvent.change(screen.getByLabelText("Max players (optional)"), {
+    fireEvent.change(screen.getByLabelText("Max sign-ups (optional)"), {
       target: { value: "20" },
     });
 
@@ -1784,7 +1785,7 @@ describe("Session location dropdown, delete session, and club venue settings", (
     renderApp(["/c/london-smash/sessions"]);
     fireEvent.click(await screen.findByRole("tab", { name: "Past" }));
     expect(await screen.findByText("Westway Sports Centre")).toBeInTheDocument();
-    expect(screen.getByText("8 players")).toBeInTheDocument();
+    expect(screen.getByText("8 sign-ups")).toBeInTheDocument();
     expect(screen.getByText("6 matches")).toBeInTheDocument();
 
     fireEvent.click(
@@ -2259,8 +2260,10 @@ describe("Monzo.me session payments and webhook settings", () => {
 
     renderApp(["/c/london-smash/sessions"]);
     expect(await screen.findByText("£8.50")).toBeInTheDocument();
-    // Payments tab is visible in ConsoleLayout when payments_enabled is true
-    expect(screen.getAllByRole("link", { name: /payments/i }).length).toBeGreaterThanOrEqual(1);
+    // Top-level nav now shows Members & Player (Payments lives inside Members)
+    expect(screen.getAllByRole("link", { name: /members/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole("link", { name: /player/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("link", { name: /payments/i })).not.toBeInTheDocument();
 
     // Opening Schedule session pre-fills default price £8.50
     fireEvent.click(screen.getByRole("button", { name: /schedule session/i }));
@@ -2698,7 +2701,7 @@ describe("Copy improvements, invite-only signup, pause-only live panel, and sess
     // Players stay hidden until the interactive box is clicked
     expect(screen.queryByText("Player 18")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /toggle signed-up players \(18\/18\)/i }));
+    fireEvent.click(screen.getByRole("button", { name: /toggle sign-ups \(18\/18\)/i }));
     expect(screen.getByText("Player 1")).toBeInTheDocument();
     expect(screen.getByText("Player 18")).toBeInTheDocument();
 
@@ -2711,6 +2714,323 @@ describe("Copy improvements, invite-only signup, pause-only live panel, and sess
     // Pagination Previous -> returns to Page 1
     fireEvent.click(screen.getByRole("button", { name: /^previous$/i }));
     expect(await screen.findByText("Full Hall Page 1")).toBeInTheDocument();
+  });
+});
+
+describe("Members Payments tab, Player ranking tab, and opaque skill tiers", () => {
+  it("embeds Payments inside Members and renders subtle skill tier bars/diamonds without text", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "owner@smash.com",
+              display_name: "Owner",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
+              memberships: [
+                {
+                  id: 1,
+                  role: "owner",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                    session_signups_enabled: true,
+                    payments_enabled: true,
+                    monzo_payments_enabled: false,
+                  },
+                  linked_player: { id: 10, name: "Ace", verified: true },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/players")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              {
+                id: 10,
+                name: "Ace",
+                gender: "M",
+                mu: "42.00",
+                sigma: "3.10",
+                skill_tier: "black_diamond",
+                account_id: 1,
+                verified: true,
+              },
+              {
+                id: 11,
+                name: "Rookie",
+                gender: "F",
+                mu: "18.00",
+                sigma: "4.00",
+                skill_tier: "green",
+                account_id: null,
+                verified: false,
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/payments")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              club_slug: "london-smash",
+              year: 2026,
+              month: 12,
+              sessions: [
+                {
+                  id: 50,
+                  uuid: "55555555-5555-5555-5555-555555555555",
+                  date: "2026-12-20",
+                  venue: "Main Hall",
+                  price: "8.00",
+                },
+              ],
+              players: [
+                {
+                  player_id: 10,
+                  name: "Ace",
+                  skill_tier: "black_diamond",
+                  sessions_attended: 1,
+                  unpaid_sessions: 1,
+                  cells: [
+                    {
+                      session_id: 50,
+                      player_session_id: 500,
+                      paid: false,
+                      games_played: 3,
+                      payment_method: "",
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    // Legacy /payments path redirects into Members with the Payments tab open
+    const { container } = renderApp(["/c/london-smash/payments"]);
+    expect(await screen.findByRole("heading", { name: "Members" })).toBeInTheDocument();
+    expect(await screen.findByText("1 unpaid")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Payments" })).toHaveAttribute("aria-selected", "true");
+
+    // Switch to Players sub-tab -> subtle indicators rendered without tier label text
+    fireEvent.click(screen.getByRole("tab", { name: /players/i }));
+    expect(await screen.findByText("Ace")).toBeInTheDocument();
+    expect(screen.getByText("Rookie")).toBeInTheDocument();
+    expect(container.querySelector('[data-skill-tier="black_diamond"]')).not.toBeNull();
+    expect(container.querySelector('[data-skill-tier="green"]')).not.toBeNull();
+    expect(screen.queryByText(/black diamond/i)).not.toBeInTheDocument();
+  });
+
+  it("renders Player tab with historic rating chart, by-session toggle, and paginated match history deltas", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 2,
+              email: "alice@smash.com",
+              display_name: "Alice",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: false,
+              memberships: [
+                {
+                  id: 2,
+                  role: "member",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                  },
+                  linked_player: { id: 10, name: "Alice", verified: true },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes("/player-profile")) {
+        const isPage2 = url.includes("page=2");
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              club_slug: "london-smash",
+              is_admin: false,
+              has_linked_player: true,
+              linked_player_id: 10,
+              player: {
+                id: 10,
+                name: "Alice",
+                gender: "F",
+                mu: "29.40",
+                sigma: "3.20",
+                skill_tier: "red",
+                games_played: 2,
+                wins: 1,
+                losses: 1,
+                win_rate: 50.0,
+                recent_mu_delta: "+0.65",
+              },
+              rating_history: [
+                {
+                  match_id: 101,
+                  session_id: 1,
+                  session_uuid: "11111111-1111-1111-1111-111111111111",
+                  session_date: "2026-12-20",
+                  session_venue: "Westway",
+                  played_at: "2026-12-20T19:30:00Z",
+                  mu_before: "29.20",
+                  mu_after: "28.75",
+                  mu_delta: "-0.45",
+                  won: false,
+                },
+                {
+                  match_id: 102,
+                  session_id: 2,
+                  session_uuid: "22222222-2222-2222-2222-222222222222",
+                  session_date: "2026-12-27",
+                  session_venue: "Main Hall",
+                  played_at: "2026-12-27T20:00:00Z",
+                  mu_before: "28.75",
+                  mu_after: "29.40",
+                  mu_delta: "0.65",
+                  won: true,
+                },
+              ],
+              matches: {
+                items: isPage2
+                  ? [
+                      {
+                        match_id: 101,
+                        session_id: 1,
+                        session_uuid: "11111111-1111-1111-1111-111111111111",
+                        session_date: "2026-12-20",
+                        session_venue: "Westway",
+                        court_number: 2,
+                        started_at: "2026-12-20T19:15:00Z",
+                        finished_at: "2026-12-20T19:30:00Z",
+                        cancelled: false,
+                        player_team: 1,
+                        outcome: "loss",
+                        team1: [
+                          { id: 10, name: "Alice", gender: "F", mu: null, skill_tier: "red" },
+                          { id: 11, name: "Bob", gender: "M", mu: null, skill_tier: "blue" },
+                        ],
+                        team2: [
+                          {
+                            id: 12,
+                            name: "Cara",
+                            gender: "F",
+                            mu: null,
+                            skill_tier: "black_diamond",
+                          },
+                          { id: 13, name: "Dan", gender: "M", mu: null, skill_tier: "black" },
+                        ],
+                        team1_score: 16,
+                        team2_score: 21,
+                        mu_before: "29.20",
+                        mu_after: "28.75",
+                        mu_delta: "-0.45",
+                      },
+                    ]
+                  : [
+                      {
+                        match_id: 102,
+                        session_id: 2,
+                        session_uuid: "22222222-2222-2222-2222-222222222222",
+                        session_date: "2026-12-27",
+                        session_venue: "Main Hall",
+                        court_number: 1,
+                        started_at: "2026-12-27T19:45:00Z",
+                        finished_at: "2026-12-27T20:00:00Z",
+                        cancelled: false,
+                        player_team: 1,
+                        outcome: "win",
+                        team1: [
+                          { id: 10, name: "Alice", gender: "F", mu: null, skill_tier: "red" },
+                          { id: 13, name: "Dan", gender: "M", mu: null, skill_tier: "black" },
+                        ],
+                        team2: [
+                          { id: 11, name: "Bob", gender: "M", mu: null, skill_tier: "blue" },
+                          { id: 14, name: "Eve", gender: "F", mu: null, skill_tier: "green" },
+                        ],
+                        team1_score: 21,
+                        team2_score: 14,
+                        mu_before: "28.75",
+                        mu_after: "29.40",
+                        mu_delta: "0.65",
+                      },
+                    ],
+                total: 2,
+                page: isPage2 ? 2 : 1,
+                page_size: 1,
+                total_pages: 2,
+                has_next: !isPage2,
+                has_previous: isPage2,
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    const { container } = renderApp(["/c/london-smash/player"]);
+    expect(await screen.findByRole("heading", { name: "Alice" })).toBeInTheDocument();
+    expect(screen.getByText("29.40")).toBeInTheDocument();
+    expect(screen.getByText("1W – 1L")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: /historic rating progression chart/i })).toBeInTheDocument();
+    expect(screen.getByText("21 – 14")).toBeInTheDocument();
+    expect(screen.getAllByText("+0.65").length).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector('[data-skill-tier="red"]')).not.toBeNull();
+    expect(container.querySelector('[data-skill-tier="black"]')).not.toBeNull();
+
+    // Switch chart granularity to By session
+    fireEvent.click(screen.getByRole("tab", { name: "By session" }));
+    expect(screen.getByRole("tab", { name: "By session" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+
+    // Paginate match history to Page 2 -> older loss match with -0.45 delta and black_diamond opponent
+    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    expect(await screen.findByText("16 – 21")).toBeInTheDocument();
+    expect(screen.getByText("-0.45")).toBeInTheDocument();
+    expect(container.querySelector('[data-skill-tier="black_diamond"]')).not.toBeNull();
   });
 });
 

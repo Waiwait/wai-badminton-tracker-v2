@@ -730,8 +730,8 @@ export function SettingsPage() {
                     </Badge>
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Unlocks the Payments tab and per-session fees. Sessions created while off are
-                    automatically marked paid.
+                    Unlocks the Payments tab in Members and per-session fees. Sessions created while
+                    off are automatically marked paid.
                   </p>
                 </div>
               </div>
@@ -850,7 +850,7 @@ export function SettingsPage() {
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                       Each club has its own dedicated webhook endpoint. Connect your club&apos;s
                       Monzo Developer account so matching payments automatically mark players as
-                      paid (you can also mark players paid manually on the Payments page).
+                      paid (you can also mark players paid manually under Members → Payments).
                     </p>
                   </div>
                 </div>
@@ -1174,7 +1174,7 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* Roster & Data Maintenance Tools */}
+      {/* Members & Data Maintenance Tools */}
       <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-4">
         <div className="flex items-start gap-2.5">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
@@ -1182,7 +1182,7 @@ export function SettingsPage() {
           </div>
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Roster &amp; rating tools
+              Members &amp; rating tools
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Bulk-import players from JSON, reset rating variance (σ) for a new season, or clean
@@ -1198,7 +1198,7 @@ export function SettingsPage() {
                 Import players
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Upload or paste a JSON roster export to bulk-create or update players.
+                Upload or paste a JSON export to bulk-create or update members.
               </p>
             </div>
             <div>

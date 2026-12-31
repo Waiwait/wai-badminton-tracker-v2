@@ -80,9 +80,14 @@ class CourtAdmin(admin.ModelAdmin):
     list_filter = ("session__club", "active")
 
 
+@admin.register(MatchParticipant)
+class MatchParticipantAdmin(admin.ModelAdmin):
+    list_display = ("player", "match_team", "mu_before", "mu_after", "sigma_before", "sigma_after")
+    search_fields = ("player__name",)
+
+
 admin.site.register(Match)
 admin.site.register(MatchTeam)
-admin.site.register(MatchParticipant)
 admin.site.register(UpcomingMatch)
 admin.site.register(Pair)
 admin.site.register(GenderPair)

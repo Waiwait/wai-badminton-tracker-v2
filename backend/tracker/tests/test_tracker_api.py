@@ -1297,4 +1297,239 @@ def test_session_pagination_and_past_roster_lazy_loading(client):
     assert len(clamped["items"]) == 2
 
 
+def test_compute_skill_tiers_percentiles_and_ties():
+    from decimal import Decimal
 
+    from tracker.services import compute_skill_tiers_from_pairs
+
+    # Empty & single-player clubs
+    assert compute_skill_tiers_from_pairs([]) == {}
+    assert compute_skill_tiers_from_pairs([(1, Decimal("25.00"))]) == {1: "green"}
+
+    # 20 distinct players: 1 black_diamond (5%), 1 black (10%), 4 red (30%), 6 blue (60%), 8 green
+    twenty = [(i, Decimal(f"{50 - i}.00")) for i in range(1, 21)]
+    tiers = compute_skill_tiers_from_pairs(twenty)
+    assert tiers[1] == "black_diamond"
+    assert tiers[2] == "black"
+    for pid in range(3, 7):
+        assert tiers[pid] == "red"
+    for pid in range(7, 13):
+        assert tiers[pid] == "blue"
+    for pid in range(13, 21):
+        assert tiers[pid] == "green"
+
+    # 100 distinct players -> exact counts: 5 / 5 / 20 / 30 / 40
+    hundred = [(i, Decimal(f"{200 - i}.00")) for i in range(1, 101)]
+    tiers_100 = compute_skill_tiers_from_pairs(hundred)
+    counts = {t: sum(1 for v in tiers_100.values() if v == t) for t in set(tiers_100.values())}
+    assert counts == {
+        "black_diamond": 5,
+        "black": 5,
+        "red": 20,
+        "blue": 30,
+        "green": 40,
+    }
+
+    # All equal ratings -> everyone is green (no arbitrary tie-breaking into black diamond)
+    all_tied = [(i, Decimal("25.00")) for i in range(1, 21)]
+    assert set(compute_skill_tiers_from_pairs(all_tied).values()) == {"green"}
+
+    # Top 2 tied out of 20 -> inclusive rank 2/20 = 10% -> both get black
+    top_two_tied = [(1, Decimal("40.00")), (2, Decimal("40.00"))] + [
+        (i, Decimal(f"{30 - i}.00")) for i in range(3, 21)
+    ]
+    tied_tiers = compute_skill_tiers_from_pairs(top_two_tied)
+    assert tied_tiers[1] == "black"
+    assert tied_tiers[2] == "black"
+
+
+@pytest.mark.django_db
+def test_finish_match_tracks_rating_deltas_and_player_profile_api(client):
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from tracker.models import Court, Match, MatchParticipant, MatchTeam
+    from tracker.services import finish_match_service, get_club_today
+
+    club, owner = _setup_club_with_owner("ranked", "owner@ranked.com")
+    today = get_club_today(club)
+
+    member_acct = Account.objects.create_user(email="alice@ranked.com", password=None)
+    ClubMembership.objects.create(
+        club=club,
+        account=member_acct,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    unlinked_acct = Account.objects.create_user(email="unlinked@ranked.com", password=None)
+    ClubMembership.objects.create(
+        club=club,
+        account=unlinked_acct,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+
+    # Create 20 players with distinct mus so all 5 skill tiers are represented
+    players: list[Player] = []
+    for idx in range(20):
+        p = Player.objects.create(
+            club=club,
+            name=f"Player {idx + 1:02d}",
+            gender="F" if idx % 2 == 0 else "M",
+            mu=Decimal(f"{45 - idx}.00"),
+            sigma=Decimal("4.00"),
+            account=member_acct if idx == 0 else None,
+            verified=(idx == 0),
+        )
+        players.append(p)
+
+    alice, bob, cara, dan = players[0], players[1], players[2], players[3]
+
+    # Session 1 (yesterday): 1 finished match (Alice & Bob win 21-15)
+    s1 = Session.objects.create(club=club, venue="Hall A", date=today - timedelta(days=1), active=False)
+    c1 = Court.objects.create(session=s1, number=1, active=True)
+    for p in (alice, bob, cara, dan):
+        PlayerSession.objects.create(session=s1, player=p, pause=False, paid=True)
+
+    m1 = Match.objects.create(court=c1)
+    m1_t1 = MatchTeam.objects.create(match=m1, team_number=1)
+    m1_t2 = MatchTeam.objects.create(match=m1, team_number=2)
+    MatchParticipant.objects.bulk_create(
+        [
+            MatchParticipant(match_team=m1_t1, player=alice),
+            MatchParticipant(match_team=m1_t1, player=bob),
+            MatchParticipant(match_team=m1_t2, player=cara),
+            MatchParticipant(match_team=m1_t2, player=dan),
+        ]
+    )
+    alice_mu_before_m1 = alice.mu
+    finish_match_service(s1, m1.id, 21, 15)
+    alice.refresh_from_db()
+    assert alice.mu > alice_mu_before_m1
+
+    mp1_alice = MatchParticipant.objects.get(match_team=m1_t1, player=alice)
+    assert mp1_alice.mu_before == alice_mu_before_m1
+    assert mp1_alice.mu_after == alice.mu
+    assert mp1_alice.sigma_before == Decimal("4.00")
+    assert mp1_alice.sigma_after == alice.sigma
+
+    # Session 2 (today): 2 matches — Alice loses m2 (14-21), then m3 is cancelled (5-4)
+    s2 = Session.objects.create(club=club, venue="Hall B", date=today, active=True)
+    c2 = Court.objects.create(session=s2, number=1, active=True)
+    for p in (alice, bob, cara, dan):
+        PlayerSession.objects.create(session=s2, player=p, pause=False, paid=True)
+
+    m2 = Match.objects.create(court=c2)
+    m2_t1 = MatchTeam.objects.create(match=m2, team_number=1)
+    m2_t2 = MatchTeam.objects.create(match=m2, team_number=2)
+    MatchParticipant.objects.bulk_create(
+        [
+            MatchParticipant(match_team=m2_t1, player=alice),
+            MatchParticipant(match_team=m2_t1, player=cara),
+            MatchParticipant(match_team=m2_t2, player=bob),
+            MatchParticipant(match_team=m2_t2, player=dan),
+        ]
+    )
+    alice_mu_before_m2 = alice.mu
+    finish_match_service(s2, m2.id, 14, 21)
+    alice.refresh_from_db()
+    assert alice.mu < alice_mu_before_m2
+
+    m3 = Match.objects.create(court=c2)
+    m3_t1 = MatchTeam.objects.create(match=m3, team_number=1)
+    m3_t2 = MatchTeam.objects.create(match=m3, team_number=2)
+    MatchParticipant.objects.bulk_create(
+        [
+            MatchParticipant(match_team=m3_t1, player=alice),
+            MatchParticipant(match_team=m3_t1, player=dan),
+            MatchParticipant(match_team=m3_t2, player=bob),
+            MatchParticipant(match_team=m3_t2, player=cara),
+        ]
+    )
+    finish_match_service(s2, m3.id, 5, 4)
+    mp3_alice = MatchParticipant.objects.get(match_team=m3_t1, player=alice)
+    assert mp3_alice.mu_before is None
+    assert mp3_alice.mu_after is None
+
+    # 1. Linked member views their own player profile (paginated, page_size=2)
+    client.force_login(member_acct)
+    resp = client.get("/api/tracker/clubs/ranked/player-profile?page=1&page_size=2")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["is_admin"] is False
+    assert data["has_linked_player"] is True
+    assert data["linked_player_id"] == alice.id
+    assert data["player"]["id"] == alice.id
+    # Bob won both m1 and m2 so he overtook Alice for #1 (black_diamond); Alice is now #2 (black)
+    assert data["player"]["skill_tier"] == "black"
+    assert data["player"]["games_played"] == 2
+    assert data["player"]["wins"] == 1
+    assert data["player"]["losses"] == 1
+    assert data["player"]["win_rate"] == 50.0
+    # Latest tracked session (s2) had only m2 (a loss), so recent_mu_delta is negative
+    assert Decimal(data["player"]["recent_mu_delta"]) < Decimal("0.00")
+
+    # Rating history is chronological (oldest -> newest) and excludes cancelled m3
+    assert [pt["match_id"] for pt in data["rating_history"]] == [m1.id, m2.id]
+    assert Decimal(data["rating_history"][0]["mu_delta"]) > Decimal("0.00")
+    assert Decimal(data["rating_history"][1]["mu_delta"]) < Decimal("0.00")
+
+    # Paginated match history is most-recent first (m3, m2 on page 1; m1 on page 2)
+    assert data["matches"]["total"] == 3
+    assert data["matches"]["total_pages"] == 2
+    assert data["matches"]["has_next"] is True
+    assert data["matches"]["has_previous"] is False
+    assert [m["match_id"] for m in data["matches"]["items"]] == [m3.id, m2.id]
+    assert data["matches"]["items"][0]["outcome"] == "cancelled"
+    assert data["matches"]["items"][0]["mu_delta"] is None
+    assert data["matches"]["items"][1]["outcome"] == "loss"
+    assert Decimal(data["matches"]["items"][1]["mu_delta"]) < Decimal("0.00")
+    # Other players in match history have skill_tier but NOT exact mu
+    for p in data["matches"]["items"][1]["team1"] + data["matches"]["items"][1]["team2"]:
+        assert p["mu"] is None
+        assert p["skill_tier"] in {"black_diamond", "black", "red", "blue", "green"}
+
+    # Page 2 returns m1
+    resp_p2 = client.get("/api/tracker/clubs/ranked/player-profile?page=2&page_size=2")
+    assert resp_p2.status_code == 200
+    p2_data = resp_p2.json()
+    assert [m["match_id"] for m in p2_data["matches"]["items"]] == [m1.id]
+    assert p2_data["matches"]["items"][0]["outcome"] == "win"
+    assert Decimal(p2_data["matches"]["items"][0]["mu_delta"]) > Decimal("0.00")
+
+    # 2. Regular member CANNOT inspect another player's profile
+    forbidden = client.get(f"/api/tracker/clubs/ranked/player-profile?player_id={bob.id}")
+    assert forbidden.status_code == 403
+
+    # 3. Unlinked member gets clean empty state (HTTP 200)
+    client.force_login(unlinked_acct)
+    unlinked_resp = client.get("/api/tracker/clubs/ranked/player-profile")
+    assert unlinked_resp.status_code == 200
+    unlinked_data = unlinked_resp.json()
+    assert unlinked_data["has_linked_player"] is False
+    assert unlinked_data["player"] is None
+    assert unlinked_data["rating_history"] == []
+    assert unlinked_data["matches"]["items"] == []
+
+    # 4. Club admin CAN inspect any club player's profile and sees skill_tiers across players/state/summary
+    client.force_login(owner)
+    admin_view = client.get(f"/api/tracker/clubs/ranked/player-profile?player_id={bob.id}")
+    assert admin_view.status_code == 200
+    assert admin_view.json()["player"]["id"] == bob.id
+    assert admin_view.json()["player"]["skill_tier"] == "black_diamond"
+    assert admin_view.json()["is_admin"] is True
+
+    players_resp = client.get("/api/tracker/clubs/ranked/players")
+    assert players_resp.status_code == 200
+    tiers_by_id = {p["id"]: p["skill_tier"] for p in players_resp.json()}
+    assert tiers_by_id[bob.id] == "black_diamond"
+    assert tiers_by_id[alice.id] == "black"
+    assert tiers_by_id[players[-1].id] == "green"
+
+    state_resp = client.get(f"/api/tracker/sessions/{s2.uuid}/state")
+    assert state_resp.status_code == 200
+    assert state_resp.json()["history"][0]["team1"][0]["skill_tier"] is not None
+
+    summary_resp = client.get(f"/api/tracker/sessions/{s2.uuid}/summary")
+    assert summary_resp.status_code == 200
+    assert summary_resp.json()["leaderboard"][0]["skill_tier"] is not None

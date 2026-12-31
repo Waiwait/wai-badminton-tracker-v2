@@ -11,7 +11,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 
 import {
   linkMemberPlayer,
@@ -28,6 +28,7 @@ import {
   updateClubPlayer,
 } from "@/api/tracker";
 import type { ClubMemberAdmin, Gender, Player } from "@/api/types";
+import { SkillTierIndicator } from "@/components/SkillTierIndicator";
 import { Badge, GenderBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input, Select } from "@/components/ui/Field";
@@ -35,14 +36,28 @@ import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
 import { cn } from "@/lib/utils";
+import { PaymentsTab } from "./PaymentsTab";
 
-export function RosterPage() {
+type MembersTab = "players" | "accounts" | "payments";
+
+export function MembersPage() {
   const { slug = "" } = useParams<{ slug: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, getMembership } = useAuth();
   const { notify } = useToast();
 
-  const [tab, setTab] = useState<"players" | "accounts">("players");
+  const currentMembership = getMembership(slug);
+  const paymentsEnabled = Boolean(currentMembership?.club.payments_enabled);
+
+  const requestedTab = searchParams.get("tab");
+  const tab: MembersTab =
+    requestedTab === "accounts"
+      ? "accounts"
+      : requestedTab === "payments"
+        ? "payments"
+        : "players";
+
   const [search, setSearch] = useState("");
   const [genderFilter, setGenderFilter] = useState<"ALL" | Gender>("ALL");
 
@@ -80,6 +95,16 @@ export function RosterPage() {
     return true;
   });
 
+  const handleTabChange = (next: MembersTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === "players") {
+      nextParams.delete("tab");
+    } else {
+      nextParams.set("tab", next);
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
+
   const savePlayerMutation = useMutation({
     mutationFn: () => {
       if (editingPlayer) {
@@ -100,7 +125,7 @@ export function RosterPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
       setPlayerModalOpen(false);
-      notify(editingPlayer ? "Player updated" : "Player added to roster");
+      notify(editingPlayer ? "Player updated" : "Player added to members");
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.message : "Could not save player", "error");
@@ -262,11 +287,11 @@ export function RosterPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Roster & Members
-          </h1>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Members</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Manage club players, adjust skill ratings, and approve member join requests.
+            {paymentsEnabled
+              ? "Manage club players, skill ratings, join requests, and session payments."
+              : "Manage club players, adjust skill ratings, and approve member join requests."}
           </p>
         </div>
 
@@ -327,10 +352,16 @@ export function RosterPage() {
 
       {/* Segmented Tabs */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1 self-start">
+        <div
+          role="tablist"
+          aria-label="Members sections"
+          className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1 self-start"
+        >
           <button
             type="button"
-            onClick={() => setTab("players")}
+            role="tab"
+            aria-selected={tab === "players"}
+            onClick={() => handleTabChange("players")}
             className={cn(
               "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
               tab === "players"
@@ -342,7 +373,9 @@ export function RosterPage() {
           </button>
           <button
             type="button"
-            onClick={() => setTab("accounts")}
+            role="tab"
+            aria-selected={tab === "accounts"}
+            onClick={() => handleTabChange("accounts")}
             className={cn(
               "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
               tab === "accounts"
@@ -352,6 +385,22 @@ export function RosterPage() {
           >
             Club Accounts ({memberships.length})
           </button>
+          {(paymentsEnabled || tab === "payments") && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "payments"}
+              onClick={() => handleTabChange("payments")}
+              className={cn(
+                "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
+                tab === "payments"
+                  ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+              )}
+            >
+              Payments
+            </button>
+          )}
         </div>
       </div>
 
@@ -392,7 +441,7 @@ export function RosterPage() {
 
           {loadingPlayers ? (
             <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 text-sm text-slate-400 dark:text-slate-500">
-              Loading roster...
+              Loading members...
             </div>
           ) : filteredPlayers.length === 0 ? (
             <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
@@ -415,6 +464,7 @@ export function RosterPage() {
                   <div className="min-w-0 flex items-center gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
+                        <SkillTierIndicator tier={player.skill_tier} size="md" />
                         <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
                           {player.name}
                         </span>
@@ -446,7 +496,7 @@ export function RosterPage() {
                       variant="ghost"
                       size="sm"
                       onClick={() => {
-                        if (window.confirm(`Remove ${player.name} from the club roster?`)) {
+                        if (window.confirm(`Remove ${player.name} from club members?`)) {
                           deletePlayerMutation.mutate(player.id);
                         }
                       }}
@@ -461,7 +511,7 @@ export function RosterPage() {
             </div>
           )}
         </section>
-      ) : (
+      ) : tab === "accounts" ? (
         <section className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
           {memberships.map((m) => (
             <div
@@ -505,7 +555,7 @@ export function RosterPage() {
                       onClick={() => {
                         const label = m.display_name || m.email;
                         const extra = m.linked_player
-                          ? ` Their linked player profile (${m.linked_player.name}) will stay on the roster and be unlinked.`
+                          ? ` Their linked player profile (${m.linked_player.name}) will stay in club members and be unlinked.`
                           : "";
                         if (window.confirm(`Remove ${label} from this club?${extra}`)) {
                           removeMemberMutation.mutate(m.id);
@@ -544,6 +594,8 @@ export function RosterPage() {
             </div>
           ))}
         </section>
+      ) : (
+        <PaymentsTab slug={slug} />
       )}
 
       {/* Add / Edit Player Modal */}
@@ -655,7 +707,7 @@ export function RosterPage() {
             name="linked_player_id"
             value={reviewPlayerId}
             onChange={(e) => setReviewPlayerId(e.target.value)}
-            hint="Optionally associate this account with an existing roster player."
+            hint="Optionally associate this account with an existing club member."
           >
             <option value="">No player profile linked</option>
             {linkableOptions.map((opt) => (
