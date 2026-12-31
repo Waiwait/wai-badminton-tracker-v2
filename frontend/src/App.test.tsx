@@ -812,6 +812,27 @@ describe("Roster player JSON import", () => {
           })
         );
       }
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              name: "London Smash",
+              slug: "london-smash",
+              max_courts: 4,
+              timezone: "Europe/London",
+              venues: ["Main Hall"],
+              games_played_weight: 25,
+              fairness_weight: 10,
+              played_with_weight: 7,
+              played_against_weight: 4,
+              gender_weight: 2,
+              skill_difference_weight: 3,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
       if (url.endsWith("/api/tracker/clubs/london-smash/players")) {
         return Promise.resolve(
           new Response(JSON.stringify([]), {
@@ -838,7 +859,7 @@ describe("Roster player JSON import", () => {
       return Promise.resolve(new Response("{}", { status: 200 }));
     });
 
-    renderApp(["/c/london-smash/roster"]);
+    renderApp(["/c/london-smash/settings"]);
     const openBtn = await screen.findByRole("button", { name: /import json/i });
     fireEvent.click(openBtn);
 
@@ -1221,7 +1242,22 @@ describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
     ],
   };
 
-  it("resets variance (sigma) to 4.00 for all club players from RosterPage", async () => {
+  const mockClubSettings = {
+    id: 1,
+    name: "London Smash",
+    slug: "london-smash",
+    max_courts: 4,
+    timezone: "Europe/London",
+    venues: ["Main Hall"],
+    games_played_weight: 25,
+    fairness_weight: 10,
+    played_with_weight: 7,
+    played_against_weight: 4,
+    gender_weight: 2,
+    skill_difference_weight: 3,
+  };
+
+  it("resets variance (sigma) to 4.00 for all club players from SettingsPage", async () => {
     let resetPayload: unknown = null;
     let playersState = [
       { id: 1, name: "Alice", gender: "F", mu: "31.50", sigma: "2.10", account_id: null, verified: false },
@@ -1254,6 +1290,14 @@ describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
           })
         );
       }
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(mockClubSettings), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
       if (url.endsWith("/api/tracker/clubs/london-smash/players")) {
         return Promise.resolve(
           new Response(JSON.stringify(playersState), {
@@ -1275,10 +1319,11 @@ describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
       return Promise.resolve(new Response("{}", { status: 200 }));
     });
 
-    renderApp(["/c/london-smash/roster"]);
-    expect(await screen.findByText("Alice")).toBeInTheDocument();
+    renderApp(["/c/london-smash/settings"]);
+    const resetBtn = await screen.findByRole("button", { name: /reset σ to 4/i });
+    expect(resetBtn).not.toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: /reset σ to 4/i }));
+    fireEvent.click(resetBtn);
     expect(
       await screen.findByText(/1 of 2 players will have σ reset to 4\.00/i)
     ).toBeInTheDocument();
@@ -1289,7 +1334,7 @@ describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
     expect(resetPayload).toEqual({ sigma: "4.00" });
   });
 
-  it("previews inactive members, allows unchecking exceptions, and removes selected players", async () => {
+  it("previews inactive members, allows unchecking exceptions, and removes selected players from SettingsPage", async () => {
     let removePayload: unknown = null;
     let playersState = [
       { id: 1, name: "Active Player", gender: "M", mu: "25.00", sigma: "3.00", account_id: null, verified: false },
@@ -1318,6 +1363,14 @@ describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
       if (url.includes("/memberships")) {
         return Promise.resolve(
           new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(mockClubSettings), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           })
@@ -1387,16 +1440,18 @@ describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
       return Promise.resolve(new Response("{}", { status: 200 }));
     });
 
-    renderApp(["/c/london-smash/roster"]);
-    expect(await screen.findByText("Active Player")).toBeInTheDocument();
+    renderApp(["/c/london-smash/settings"]);
+    const removeBtn = await screen.findByRole("button", { name: /remove inactive/i });
+    expect(removeBtn).not.toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: /remove inactive/i }));
+    fireEvent.click(removeBtn);
     expect(await screen.findByText(/removes membership/i)).toBeInTheDocument();
     expect(screen.getByText(/last attended: 2026-05-01/i)).toBeInTheDocument();
     expect(screen.getByText(/never attended · added 2025-11-15/i)).toBeInTheDocument();
 
     // Uncheck Injured Regular so only Old Member is removed
-    const checkboxes = screen.getAllByRole("checkbox");
+    const dialog = screen.getByRole("dialog");
+    const checkboxes = dialog.querySelectorAll('input[type="checkbox"]');
     expect(checkboxes).toHaveLength(2);
     fireEvent.click(checkboxes[1]);
 
@@ -1709,7 +1764,7 @@ describe("Session location dropdown, delete session, and club venue settings", (
           })
         );
       }
-      if (url.includes("/memberships")) {
+      if (url.includes("/memberships") || url.endsWith("/api/tracker/clubs/london-smash/players")) {
         return Promise.resolve(
           new Response(JSON.stringify([]), {
             status: 200,
@@ -1849,7 +1904,7 @@ describe("Monzo.me session payments and webhook settings", () => {
           })
         );
       }
-      if (url.includes("/memberships")) {
+      if (url.includes("/memberships") || url.endsWith("/api/tracker/clubs/london-smash/players")) {
         return Promise.resolve(
           new Response(JSON.stringify([]), {
             status: 200,
@@ -1870,7 +1925,8 @@ describe("Monzo.me session payments and webhook settings", () => {
         settingsState = {
           ...settingsState,
           ...savedPatch,
-          monzo_webhook_url: "https://tracker.example.com/api/tracker/webhooks/monzo/secret123",
+          monzo_webhook_url:
+            "https://tracker.example.com/api/tracker/clubs/london-smash/webhooks/monzo/secret123",
         };
         return Promise.resolve(
           new Response(JSON.stringify(settingsState), {
@@ -1894,7 +1950,8 @@ describe("Monzo.me session payments and webhook settings", () => {
             JSON.stringify({
               webhook_id: "webhook_0000abc",
               account_id: "acc_000012345678",
-              webhook_url: "https://tracker.example.com/api/tracker/webhooks/monzo/secret123",
+              webhook_url:
+                "https://tracker.example.com/api/tracker/clubs/london-smash/webhooks/monzo/secret123",
               already_registered: false,
             }),
             { status: 200, headers: { "Content-Type": "application/json" } }
@@ -1917,7 +1974,9 @@ describe("Monzo.me session payments and webhook settings", () => {
     fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
 
     expect(
-      await screen.findByText("https://tracker.example.com/api/tracker/webhooks/monzo/secret123")
+      await screen.findByText(
+        "https://tracker.example.com/api/tracker/clubs/london-smash/webhooks/monzo/secret123"
+      )
     ).toBeInTheDocument();
     expect(savedPatch).toEqual(
       expect.objectContaining({
@@ -1941,7 +2000,7 @@ describe("Monzo.me session payments and webhook settings", () => {
     );
   });
 
-  it("pre-fills default session price when creating a session and shows pending Monzo link then paid state", async () => {
+  it("pre-fills default session price, opens payment popup on signup, and updates to paid state", async () => {
     let createdPayload: Record<string, unknown> | null = null;
     let isSignedUp = false;
     let isPaid = false;
@@ -2108,19 +2167,28 @@ describe("Monzo.me session payments and webhook settings", () => {
     expect(await screen.findByText("Upcoming session scheduled")).toBeInTheDocument();
     expect(createdPayload).toEqual(expect.objectContaining({ price: "8.50" }));
 
-    // Member signs up -> sees Payment pending + clickable Monzo.me link with reference
+    // Member signs up -> immediately opens payment popup modal without needing page refresh
     fireEvent.click(screen.getByRole("button", { name: /^sign up$/i }));
-    expect(await screen.findByText("Payment pending · £8.50")).toBeInTheDocument();
-    expect(screen.getByText(/Ref: BMT-7K4M9P/)).toBeInTheDocument();
-    const monzoLink = screen.getByRole("link", { name: /pay £8\.50 via monzo\.me/i });
-    expect(monzoLink).toHaveAttribute(
+    expect(await screen.findByText("You're signed up — pay via Monzo.me")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Payments may take a few moments to go through after you complete payment/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText("BMT-7K4M9P")).toBeInTheDocument();
+    const monzoLinks = screen.getAllByRole("link", { name: /pay £8\.50 via monzo\.me/i });
+    expect(monzoLinks.length).toBeGreaterThanOrEqual(1);
+    expect(monzoLinks[0]).toHaveAttribute(
       "href",
       "https://monzo.me/londonsmash/8.50?d=BMT-7K4M9P"
     );
 
-    // Once marked paid on the payment system -> refresh shows Paid / No payment needed & hides link
+    // Once marked paid on the payment system -> modal updates automatically on refresh
     isPaid = true;
-    fireEvent.click(screen.getByRole("button", { name: "Check payment status" }));
+    fireEvent.click(screen.getByRole("button", { name: /^check status$/i }));
+    expect(await screen.findByText("Payment confirmed")).toBeInTheDocument();
+    expect(screen.getByText("Paid £8.50 — no payment needed")).toBeInTheDocument();
+
+    // Close modal -> inline banner also shows Paid / No payment needed and hides payment link
+    fireEvent.click(screen.getByRole("button", { name: /^done$/i }));
     expect(await screen.findByText("Paid · £8.50")).toBeInTheDocument();
     expect(screen.getByText("No payment needed")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /pay £8\.50 via monzo\.me/i })).not.toBeInTheDocument();
