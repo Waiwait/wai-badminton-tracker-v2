@@ -110,7 +110,7 @@ export function OnboardingPage() {
             <BrandMark />
             <div>
               <span className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 block leading-tight">
-                Wai Badminton Tracker
+                WBT
               </span>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 {user?.display_name ? `${user.display_name} · ${user.email}` : user?.email}

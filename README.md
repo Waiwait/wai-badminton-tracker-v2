@@ -1,4 +1,4 @@
-# Wai Badminton Tracker v2
+# WBT — Badminton Tracker
 
 Multi-club badminton session tracker, matchmaking engine, and mobile-first club console.
 

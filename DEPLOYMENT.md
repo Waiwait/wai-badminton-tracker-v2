@@ -1,6 +1,6 @@
 # Deployment Guide (Render + Aiven)
 
-Deploy **Wai Badminton Tracker v2** in ~10 minutes on the free tier using **Aiven** (PostgreSQL) and **Render** (single 2-stage Docker container that builds the React frontend and serves both `/api/*` and the SPA via Django + Whitenoise).
+Deploy **WBT** in ~10 minutes on the free tier using **Aiven** (PostgreSQL) and **Render** (single 2-stage Docker container that builds the React frontend and serves both `/api/*` and the SPA via Django + Whitenoise).
 
 ---
 
@@ -41,7 +41,7 @@ PORT=10000
 
 # Passwordless Email Login (Option A: Brevo HTTP API — works on Render Free, no custom domain needed)
 BREVO_API_KEY=xkeysib-...
-DEFAULT_FROM_EMAIL=Wai Badminton Tracker <your-verified-sender@gmail.com>
+DEFAULT_FROM_EMAIL=WBT <your-verified-sender@gmail.com>
 
 # Passwordless Email Login (Option B: SMTP — paid Render instances or self-hosted Docker only;
 # Render Free blocks outbound SMTP ports 25, 465, and 587)
@@ -62,7 +62,7 @@ DJANGO_SUPERUSER_PASSWORD=use-a-strong-password
 
 > **Brevo Email Setup (Free, No Custom Domain Needed):**
 > 1. Create a free account at [Brevo](https://www.brevo.com/) (300 emails/day free).
-> 2. Under **Senders, Domains, & Dedicated IPs → Senders**, verify the email address you want to send from (e.g. your Gmail address) and set `DEFAULT_FROM_EMAIL` to `Wai Badminton Tracker <your-verified-sender@gmail.com>` (or just the email address).
+> 2. Under **Senders, Domains, & Dedicated IPs → Senders**, verify the email address you want to send from (e.g. your Gmail address) and set `DEFAULT_FROM_EMAIL` to `WBT <your-verified-sender@gmail.com>` (or just the email address).
 > 3. Under **SMTP & API → API Keys**, generate an API key and set it as `BREVO_API_KEY` in Render.
 > 4. If you omit `BREVO_API_KEY` (and `EMAIL_HOST`), the login page automatically falls back to **Google Sign-In only**.
 

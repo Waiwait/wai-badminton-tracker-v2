@@ -10,7 +10,9 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  ArrowRightLeft,
   CreditCard,
+  Hourglass,
   ExternalLink,
   Info,
   LayoutGrid,
@@ -44,6 +46,7 @@ import {
 import type { SessionInfo, SessionListResult, SessionScope, SessionStatus } from "@/api/types";
 import { SessionPaymentBanner } from "@/components/SessionPaymentBanner";
 import { SessionPaymentModal } from "@/components/SessionPaymentModal";
+import { TransferSpotModal } from "@/components/TransferSpotModal";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input, Select } from "@/components/ui/Field";
@@ -123,6 +126,7 @@ export function SessionsPage() {
 
   // Payment popup modal shown immediately after signing up for a Monzo-priced session
   const [paymentModalSession, setPaymentModalSession] = useState<SessionInfo | null>(null);
+  const [transferSession, setTransferSession] = useState<SessionInfo | null>(null);
 
   const { data: settings } = useQuery({
     queryKey: ["club", slug, "settings"],
@@ -340,6 +344,8 @@ export function SessionsPage() {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
       if (updated.viewer_payment?.status === "pending") {
         setPaymentModalSession(updated);
+      } else if (updated.viewer_waitlist_position != null) {
+        notify(`Session is full — you're #${updated.viewer_waitlist_position} in the queue.`);
       } else {
         notify("Signed up! You're on the sign-ups list.");
       }
@@ -352,10 +358,12 @@ export function SessionsPage() {
   const cancelSignUpMutation = useMutation({
     mutationFn: (sessionUuid: string) => cancelSessionSignup(sessionUuid),
     onSuccess: (updated) => {
+      const wasQueued =
+        sessions.find((s) => s.uuid === updated.uuid)?.viewer_waitlist_position != null;
       replaceSessionInCache(updated);
       invalidateSessions(updated.uuid);
       queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
-      notify("Sign-up cancelled");
+      notify(wasQueued ? "Left the queue" : "Sign-up cancelled");
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.message : "Could not cancel sign-up", "error");
@@ -448,6 +456,7 @@ export function SessionsPage() {
     const isSignedUp = Boolean(session.is_signed_up);
     const count = session.player_count ?? session.signed_up_players?.length ?? 0;
     const isFull = session.max_players != null && count >= session.max_players;
+    const queuePosition = session.viewer_waitlist_position ?? null;
     const signingUp = signUpMutation.isPending && signUpMutation.variables === session.uuid;
     const cancelling =
       cancelSignUpMutation.isPending && cancelSignUpMutation.variables === session.uuid;
@@ -459,6 +468,16 @@ export function SessionsPage() {
     if (isSignedUp) {
       const viewerPaid = session.viewer_payment?.status === "paid";
       return (
+        <>
+        <Button
+          variant="secondary"
+          size={size}
+          onClick={() => setTransferSession(session)}
+          title="Hand your spot to another club member"
+        >
+          <ArrowRightLeft className="h-3.5 w-3.5" />
+          Transfer spot
+        </Button>
         <Button
           variant="secondary"
           size={size}
@@ -476,6 +495,22 @@ export function SessionsPage() {
           <UserMinus className="h-3.5 w-3.5" />
           Cancel sign-up
         </Button>
+        </>
+      );
+    }
+
+    if (queuePosition != null) {
+      return (
+        <Button
+          variant="secondary"
+          size={size}
+          loading={cancelling}
+          onClick={() => cancelSignUpMutation.mutate(session.uuid)}
+          title="Leave the queue"
+        >
+          <Hourglass className="h-3.5 w-3.5" />
+          In queue #{queuePosition} · Leave
+        </Button>
       );
     }
 
@@ -490,8 +525,16 @@ export function SessionsPage() {
 
     if (isFull) {
       return (
-        <Button variant="secondary" size={size} disabled>
-          Session full
+        <Button
+          variant="secondary"
+          size={size}
+          loading={signingUp}
+          onClick={() => signUpMutation.mutate(session.uuid)}
+          title="The session is full. Join the queue and you'll get a spot if one opens up."
+        >
+          <Hourglass className="h-3.5 w-3.5" />
+          Join queue
+          {(session.waitlist_count ?? 0) > 0 ? ` (${session.waitlist_count} waiting)` : ""}
         </Button>
       );
     }
@@ -501,6 +544,38 @@ export function SessionsPage() {
         <UserPlus className="h-3.5 w-3.5" />
         Sign up
       </Button>
+    );
+  }
+
+  function renderQueueList(session: SessionInfo) {
+    const queue = session.waitlist ?? [];
+    if (queue.length === 0) return null;
+    return (
+      <div className="border-t border-slate-200/80 dark:border-slate-800">
+        <p className="bg-amber-50/60 dark:bg-amber-500/10 px-3.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+          Queue · {queue.length} waiting
+        </p>
+        <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+          {queue.map((q) => {
+            const isSelf = linkedPlayer?.id === q.player_id;
+            return (
+              <div
+                key={q.player_id}
+                className={cn(
+                  "flex items-center gap-2.5 px-3.5 py-2 text-sm",
+                  isSelf && "bg-brand-50/50 dark:bg-brand-500/10"
+                )}
+              >
+                <span className="w-5 text-right text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                  {q.position}.
+                </span>
+                <PlayerChip name={q.name} gender={q.gender} skillTier={q.skill_tier} compact />
+                {isSelf && <Badge tone="brand">You</Badge>}
+              </div>
+            );
+          })}
+        </div>
+      </div>
     );
   }
 
@@ -634,6 +709,7 @@ export function SessionsPage() {
                 })}
               </div>
             )}
+            {renderQueueList(session)}
           </div>
         )}
       </div>
@@ -1680,6 +1756,19 @@ export function SessionsPage() {
           </div>
         )}
       </Modal>
+
+      <TransferSpotModal
+        key={transferSession?.uuid ?? "none"}
+        session={transferSession}
+        onClose={() => setTransferSession(null)}
+        onTransferred={(updated, toName) => {
+          replaceSessionInCache(updated);
+          invalidateSessions(updated.uuid);
+          queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
+          notify(`Spot transferred to ${toName}`);
+        }}
+        onError={(message) => notify(message, "error")}
+      />
 
       {/* Monzo Payment Popup Modal (auto-opens on sign-up when Monzo payments are enabled) */}
       <SessionPaymentModal

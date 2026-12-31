@@ -123,7 +123,7 @@ def _parse_brevo_sender() -> dict[str, str]:
             "Email sign-in sender is not configured on this server yet.",
             "email_not_configured",
         )
-    return {"name": name.strip() or "Wai Badminton Tracker", "email": addr}
+    return {"name": name.strip() or "WBT", "email": addr}
 
 
 def _send_via_brevo(*, to_email: str, subject: str, text_body: str, html_body: str) -> None:
@@ -171,9 +171,9 @@ def _send_via_brevo(*, to_email: str, subject: str, text_body: str, html_body: s
 
 
 def _send_login_email(*, to_email: str, code: str, verify_url: str, expiry_minutes: int) -> None:
-    subject = f"Your sign-in code: {code} — Wai Badminton Tracker"
+    subject = f"Your sign-in code: {code} — WBT"
     text_body = (
-        f"Sign in to Wai Badminton Tracker\n\n"
+        f"Sign in to WBT\n\n"
         f"Click the magic link below to sign in instantly:\n"
         f"{verify_url}\n\n"
         f"Or enter this 6-digit verification code on the sign-in screen:\n"
@@ -184,7 +184,7 @@ def _send_login_email(*, to_email: str, code: str, verify_url: str, expiry_minut
     html_body = f"""<!doctype html>
 <html>
   <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #0f172a; line-height: 1.5; max-width: 480px; margin: 0 auto; padding: 24px;">
-    <h2 style="margin: 0 0 12px; font-size: 20px;">Sign in to Wai Badminton Tracker</h2>
+    <h2 style="margin: 0 0 12px; font-size: 20px;">Sign in to WBT</h2>
     <p style="margin: 0 0 20px; color: #475569; font-size: 14px;">
       Click the button below to sign in with one tap, or enter the 6-digit code back in the app.
     </p>

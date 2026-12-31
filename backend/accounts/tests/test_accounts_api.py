@@ -688,7 +688,7 @@ def test_global_admin_panel_access_controls_and_endpoints(client):
 @pytest.mark.django_db
 def test_brevo_http_api_email_delivery_and_error_handling(client, settings, monkeypatch):
     settings.BREVO_API_KEY = "xkeysib-test-key"
-    settings.DEFAULT_FROM_EMAIL = "Wai Badminton Tracker <clubsender@gmail.com>"
+    settings.DEFAULT_FROM_EMAIL = "WBT <clubsender@gmail.com>"
     settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
     invite_club = Club.objects.create(name="Brevo Club", slug="brevo-club")
 
@@ -723,7 +723,7 @@ def test_brevo_http_api_email_delivery_and_error_handling(client, settings, monk
     assert captured["url"] == "https://api.brevo.com/v3/smtp/email"
     assert captured["headers"]["api-key"] == "xkeysib-test-key"
     assert captured["body"]["sender"] == {
-        "name": "Wai Badminton Tracker",
+        "name": "WBT",
         "email": "clubsender@gmail.com",
     }
     assert captured["body"]["to"] == [{"email": "player@example.com"}]
@@ -739,12 +739,12 @@ def test_brevo_http_api_email_delivery_and_error_handling(client, settings, monk
     )
     assert resp2.status_code == 200
     assert captured["body"]["sender"] == {
-        "name": "Wai Badminton Tracker",
+        "name": "WBT",
         "email": "bare-sender@gmail.com",
     }
 
     # Unconfigured localhost sender fails fast with 503 and cleans up challenge
-    settings.DEFAULT_FROM_EMAIL = "Wai Badminton Tracker <noreply@localhost>"
+    settings.DEFAULT_FROM_EMAIL = "WBT <noreply@localhost>"
     bad_sender = post_json(
         client,
         "/api/accounts/email/request",

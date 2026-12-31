@@ -1,5 +1,6 @@
 import { apiDelete, apiFetch, apiPatch, apiPost } from "./client";
 import type {
+  TransferCandidate,
   ClubSettings,
   Court,
   FinishMatchResult,
@@ -265,6 +266,16 @@ export function deleteClubSession(
 
 export function signUpForSession(uuid: string): Promise<SessionInfo> {
   return apiPost<SessionInfo>(`/api/tracker/sessions/${uuid}/signup`);
+}
+
+export function getTransferCandidates(uuid: string): Promise<TransferCandidate[]> {
+  return apiFetch<TransferCandidate[]>(`/api/tracker/sessions/${uuid}/transfer-candidates`);
+}
+
+export function transferSessionSpot(uuid: string, toPlayerId: number): Promise<SessionInfo> {
+  return apiPost<SessionInfo>(`/api/tracker/sessions/${uuid}/transfer`, {
+    to_player_id: toPlayerId,
+  });
 }
 
 export function cancelSessionSignup(uuid: string): Promise<SessionInfo> {
