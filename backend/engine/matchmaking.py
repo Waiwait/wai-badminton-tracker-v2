@@ -4,7 +4,7 @@ from itertools import combinations
 from .ratings import evaluate_win_differential
 from .types import CandidateMatch, MatchmakingWeights, PlayerCandidate, PlayerRating
 
-FEMALE_SKILL_ADJUSTMENT = 4.0
+FEMALE_SKILL_ADJUSTMENT = 6.0
 
 Team = tuple[PlayerCandidate, PlayerCandidate]
 
@@ -216,7 +216,7 @@ def eval_skill_difference(
     """
     Evaluate intra-team skill gap relative to the session skill range.
 
-    Applies a +4.0 adjustment for female players so mixed-gender gaps reflect
+    Applies a +6.0 adjustment for female players so mixed-gender gaps reflect
     comparable playing skill. Uses a smooth, monotonically decreasing curve.
     """
     global_range = max_mu - min_mu

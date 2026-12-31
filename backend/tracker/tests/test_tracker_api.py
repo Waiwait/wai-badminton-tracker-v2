@@ -1309,35 +1309,36 @@ def test_compute_skill_tiers_percentiles_and_ties():
     assert compute_skill_tiers_from_pairs([]) == {}
     assert compute_skill_tiers_from_pairs([(1, Decimal("25.00"))]) == {1: "green"}
 
-    # 20 distinct players: 1 black_diamond (5%), 1 black (10%), 4 red (30%), 6 blue (60%), 8 green
+    # 20 distinct players: 1 black_diamond (5%), 2 black (15%), 4 red (35%), 6 blue (65%), 7 green (35%)
     twenty = [(i, Decimal(f"{50 - i}.00")) for i in range(1, 21)]
     tiers = compute_skill_tiers_from_pairs(twenty)
     assert tiers[1] == "black_diamond"
     assert tiers[2] == "black"
-    for pid in range(3, 7):
+    assert tiers[3] == "black"
+    for pid in range(4, 8):
         assert tiers[pid] == "red"
-    for pid in range(7, 13):
+    for pid in range(8, 14):
         assert tiers[pid] == "blue"
-    for pid in range(13, 21):
+    for pid in range(14, 21):
         assert tiers[pid] == "green"
 
-    # 100 distinct players -> exact counts: 5 / 5 / 20 / 30 / 40
+    # 100 distinct players -> exact counts: 5 / 10 / 20 / 30 / 35
     hundred = [(i, Decimal(f"{200 - i}.00")) for i in range(1, 101)]
     tiers_100 = compute_skill_tiers_from_pairs(hundred)
     counts = {t: sum(1 for v in tiers_100.values() if v == t) for t in set(tiers_100.values())}
     assert counts == {
         "black_diamond": 5,
-        "black": 5,
+        "black": 10,
         "red": 20,
         "blue": 30,
-        "green": 40,
+        "green": 35,
     }
 
     # All equal ratings -> everyone is green (no arbitrary tie-breaking into black diamond)
     all_tied = [(i, Decimal("25.00")) for i in range(1, 21)]
     assert set(compute_skill_tiers_from_pairs(all_tied).values()) == {"green"}
 
-    # Top 2 tied out of 20 -> inclusive rank 2/20 = 10% -> both get black
+    # Top 2 tied out of 20 -> inclusive rank 2/20 = 10% (<= 15%) -> both get black
     top_two_tied = [(1, Decimal("40.00")), (2, Decimal("40.00"))] + [
         (i, Decimal(f"{30 - i}.00")) for i in range(3, 21)
     ]
@@ -1463,7 +1464,7 @@ def test_finish_match_tracks_rating_deltas_and_player_profile_api(client):
     assert data["has_linked_player"] is True
     assert data["linked_player_id"] == alice.id
     assert data["player"]["id"] == alice.id
-    # Alice is female so her hidden +4.00 club-tier boost keeps her #1 (black_diamond)
+    # Alice is female so her hidden +6.00 club-tier boost keeps her #1 (black_diamond)
     # even after Bob's wins pushed his raw mu slightly above hers.
     assert data["player"]["skill_tier"] == "black_diamond"
     assert data["player"]["games_played"] == 2
@@ -1551,14 +1552,14 @@ def test_female_hidden_rating_boost_applies_to_club_skill_tiers_only(client):
     from tracker.services import compute_club_skill_tiers
 
     club, owner = _setup_club_with_owner("boost", "owner@boost.com")
-    # 20 players: 19 men descending from 38..20, and 1 woman at mu=35.00
-    # With hidden +4.00 boost, her effective mu is 39.00 -> #1 (black_diamond),
-    # while her stored/displayed mu remains 35.00.
+    # 20 players: 19 men descending from 38..20, and 1 woman at mu=33.00
+    # With hidden +6.00 boost, her effective mu is 39.00 -> #1 (black_diamond),
+    # while her stored/displayed mu remains 33.00.
     woman = Player.objects.create(
         club=club,
         name="Top Woman",
         gender=Player.Gender.FEMALE,
-        mu=Decimal("35.00"),
+        mu=Decimal("33.00"),
     )
     top_man = Player.objects.create(
         club=club,
@@ -1580,12 +1581,12 @@ def test_female_hidden_rating_boost_applies_to_club_skill_tiers_only(client):
 
     # Stored and API-returned mu are NOT mutated by the hidden boost
     woman.refresh_from_db()
-    assert woman.mu == Decimal("35.00")
+    assert woman.mu == Decimal("33.00")
     client.force_login(owner)
     resp = client.get("/api/tracker/clubs/boost/players?q=Top+Woman")
     assert resp.status_code == 200
     item = resp.json()["items"][0]
-    assert item["mu"] == "35.00"
+    assert item["mu"] == "33.00"
     assert item["skill_tier"] == "black_diamond"
 
 

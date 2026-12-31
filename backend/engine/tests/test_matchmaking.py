@@ -124,9 +124,9 @@ def test_skill_difference_curve_is_monotonic_and_adjusts_for_women():
     assert scores[0] == 1.0
     assert scores[-1] == -1.0
 
-    # Female rated 21.0 + 4.0 adjustment == Male rated 25.0 -> zero gap!
-    mixed_t1 = (make_player(1, gender="M", mu=25.0), make_player(2, gender="F", mu=21.0))
-    mixed_t2 = (make_player(3, gender="M", mu=25.0), make_player(4, gender="F", mu=21.0))
+    # Female rated 19.0 + 6.0 adjustment == Male rated 25.0 -> zero gap!
+    mixed_t1 = (make_player(1, gender="M", mu=25.0), make_player(2, gender="F", mu=19.0))
+    mixed_t2 = (make_player(3, gender="M", mu=25.0), make_player(4, gender="F", mu=19.0))
     assert eval_skill_difference(mixed_t1, mixed_t2, min_mu=10.0, max_mu=35.0) == 1.0
 
 
