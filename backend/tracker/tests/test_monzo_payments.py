@@ -1,8 +1,10 @@
 import json
+from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
 from django.test import Client
+from django.utils import timezone
 
 from accounts.models import Account, Club, ClubMembership
 from tracker.models import MonzoWebhookEvent, Player, PlayerSession
@@ -99,7 +101,9 @@ def test_monzo_settings_toggle_validation_and_secret_rotation(client):
     assert data["monzo_payments_enabled"] is True
     assert data["monzo_username"] == "LondonSmashClub"
     assert data["default_session_price"] == "8.50"
-    assert data["monzo_webhook_url"].startswith("http://testserver/api/tracker/webhooks/monzo/")
+    assert data["monzo_webhook_url"].startswith(
+        "http://testserver/api/tracker/clubs/london-smash/webhooks/monzo/"
+    )
 
     old_secret = club.monzo_webhook_secret
     club.refresh_from_db()
@@ -107,16 +111,29 @@ def test_monzo_settings_toggle_validation_and_secret_rotation(client):
     assert club.monzo_webhook_secret != old_secret
     first_secret = club.monzo_webhook_secret
 
+    # Secret paired with the wrong club slug returns 404
+    assert (
+        post_json(
+            client,
+            f"/api/tracker/clubs/other-club/webhooks/monzo/{first_secret}",
+            {"type": "transaction.created", "data": {}},
+        ).status_code
+        == 404
+    )
+
     # Rotate secret invalidates old webhook URL
     rotated = post_json(client, "/api/tracker/clubs/london-smash/monzo/rotate-webhook-secret")
     assert rotated.status_code == 200
     club.refresh_from_db()
     assert club.monzo_webhook_secret != first_secret
-    assert post_json(
-        client,
-        f"/api/tracker/webhooks/monzo/{first_secret}",
-        {"type": "transaction.created", "data": {}},
-    ).status_code == 404
+    assert (
+        post_json(
+            client,
+            f"/api/tracker/clubs/london-smash/webhooks/monzo/{first_secret}",
+            {"type": "transaction.created", "data": {}},
+        ).status_code
+        == 404
+    )
 
     # Other club admin cannot rotate or view events
     client.force_login(other_owner)
@@ -132,13 +149,15 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     club, owner = _setup_club_with_owner("smash", "owner@smash.com")
     alice_acc, alice_player = _setup_linked_member(club, "Alice", "alice@smash.com")
     bob_acc, _ = _setup_linked_member(club, "Bob", "bob@smash.com", gender="M")
+    future_day = timezone.localdate() + timedelta(days=2)
+    next_day = future_day + timedelta(days=1)
 
     # 1. When Monzo payments are disabled, session has no price and signup has no viewer_payment
     client.force_login(owner)
     s_disabled = post_json(
         client,
         "/api/tracker/clubs/smash/sessions",
-        {"venue": "Main Hall", "session_date": "2026-12-30", "active": False},
+        {"venue": "Main Hall", "session_date": future_day.isoformat(), "active": False},
     )
     assert s_disabled.status_code == 201
     assert s_disabled.json()["price"] is None
@@ -167,7 +186,7 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     s_default = post_json(
         client,
         "/api/tracker/clubs/smash/sessions",
-        {"venue": "Hall A", "session_date": "2026-12-30", "active": False},
+        {"venue": "Hall A", "session_date": future_day.isoformat(), "active": False},
     )
     assert s_default.status_code == 201
     assert s_default.json()["price"] == "8.50"
@@ -177,7 +196,12 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     s_custom = post_json(
         client,
         "/api/tracker/clubs/smash/sessions",
-        {"venue": "Hall B", "session_date": "2026-12-31", "active": False, "price": "10.00"},
+        {
+            "venue": "Hall B",
+            "session_date": next_day.isoformat(),
+            "active": False,
+            "price": "10.00",
+        },
     )
     assert s_custom.status_code == 201
     assert s_custom.json()["price"] == "10.00"
@@ -185,7 +209,12 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     s_free = post_json(
         client,
         "/api/tracker/clubs/smash/sessions",
-        {"venue": "Hall C", "session_date": "2026-12-31", "active": False, "price": "0.00"},
+        {
+            "venue": "Hall C",
+            "session_date": next_day.isoformat(),
+            "active": False,
+            "price": "0.00",
+        },
     )
     assert s_free.status_code == 201
     assert s_free.json()["price"] == "0.00"
@@ -214,7 +243,9 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
 
     # 4. Signed-up players appear in the Payments page even before playing any games
     client.force_login(owner)
-    report = client.get("/api/tracker/clubs/smash/payments?year=2026&month=12").json()
+    report = client.get(
+        f"/api/tracker/clubs/smash/payments?year={future_day.year}&month={future_day.month}"
+    ).json()
     player_names = {p["name"] for p in report["players"]}
     assert {"Alice", "Bob"}.issubset(player_names)
     alice_row = next(p for p in report["players"] if p["name"] == "Alice")
@@ -277,10 +308,11 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
             "monzo_account_id": "acc_000011112222",
         },
     )
+    future_day = timezone.localdate() + timedelta(days=2)
     session_resp = post_json(
         client,
         "/api/tracker/clubs/club-a/sessions",
-        {"venue": "Main Hall", "session_date": "2026-12-30", "active": False},
+        {"venue": "Main Hall", "session_date": future_day.isoformat(), "active": False},
     )
     session_uuid = session_resp.json()["uuid"]
 
@@ -297,8 +329,8 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
 
     club_a.refresh_from_db()
     club_b.refresh_from_db()
-    webhook_url_a = f"/api/tracker/webhooks/monzo/{club_a.monzo_webhook_secret}"
-    webhook_url_b = f"/api/tracker/webhooks/monzo/{club_b.monzo_webhook_secret}"
+    webhook_url_a = f"/api/tracker/clubs/club-a/webhooks/monzo/{club_a.monzo_webhook_secret}"
+    webhook_url_b = f"/api/tracker/clubs/club-b/webhooks/monzo/{club_b.monzo_webhook_secret}"
 
     # Alice & Bob sign up in Club A
     client.force_login(alice_acc)
@@ -388,8 +420,8 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
     assert mismatch.json()["status"] == "amount_mismatch"
     assert PlayerSession.objects.get(payment_reference=alice_ref).paid is False
 
-    # 5. Exact reference & exact amount marks Alice as paid via Monzo!
-    matched = post_json(
+    # 5a. Preliminary transaction.created without notes yet logs unmatched...
+    prelim = post_json(
         monzo_client,
         webhook_url_a,
         {
@@ -399,8 +431,32 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
                 "account_id": "acc_000011112222",
                 "amount": 750,
                 "currency": "GBP",
-                "notes": alice_ref,
+                "notes": "",
                 "description": "monzo.me payment from Alice",
+            },
+        },
+    )
+    assert prelim.status_code == 200
+    assert prelim.json()["status"] == "unmatched"
+    assert PlayerSession.objects.get(payment_reference=alice_ref).paid is False
+
+    # 5b. Follow-up transaction.updated with same tx_id carrying ref in custom metadata key matches!
+    matched = post_json(
+        monzo_client,
+        webhook_url_a,
+        {
+            "type": "transaction.updated",
+            "data": {
+                "id": "tx_alice_paid",
+                "account_id": "acc_000011112222",
+                "amount": 750,
+                "currency": "GBP",
+                "notes": "",
+                "description": "monzo.me payment from Alice",
+                "metadata": {
+                    "p2p_initiator": "monzo_me",
+                    "monzo_me_message": alice_ref,
+                },
             },
         },
     )
@@ -414,7 +470,7 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
     assert ps_alice.monzo_transaction_id == "tx_alice_paid"
     assert ps_alice.paid_at is not None
 
-    # 6. Duplicate webhook delivery with same transaction ID is idempotent
+    # 6. Duplicate webhook delivery with same already-matched transaction ID is idempotent
     dup = post_json(
         monzo_client,
         webhook_url_a,
@@ -458,13 +514,20 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
     client.force_login(owner_a)
     events = client.get("/api/tracker/clubs/club-a/monzo/events").json()
     assert len(events) >= 4
-    assert any(ev["status"] == "matched" and ev["matched_player_name"] == "Alice" for ev in events)
+    assert any(
+        ev["status"] == "matched"
+        and ev["matched_player_name"] == "Alice"
+        and ev["monzo_account_id"] == "acc_000011112222"
+        for ev in events
+    )
     assert any(ev["status"] == "amount_mismatch" for ev in events)
 
     club_a.refresh_from_db()
     assert club_a.monzo_last_webhook_at is not None
 
-    report = client.get("/api/tracker/clubs/club-a/payments?year=2026&month=12").json()
+    report = client.get(
+        f"/api/tracker/clubs/club-a/payments?year={future_day.year}&month={future_day.month}"
+    ).json()
     alice_row = next(p for p in report["players"] if p["name"] == "Alice")
     assert alice_row["unpaid_sessions"] == 0
     assert alice_row["cells"][0]["payment_method"] == "monzo"
@@ -481,7 +544,9 @@ def test_monzo_developer_api_webhook_registration_and_disconnect(client):
         {"monzo_payments_enabled": True, "monzo_username": "smashclub"},
     )
     club.refresh_from_db()
-    expected_url = f"http://testserver/api/tracker/webhooks/monzo/{club.monzo_webhook_secret}"
+    expected_url = (
+        f"http://testserver/api/tracker/clubs/smash/webhooks/monzo/{club.monzo_webhook_secret}"
+    )
 
     calls: list[tuple[str, str, bytes | None]] = []
 

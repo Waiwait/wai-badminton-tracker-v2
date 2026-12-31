@@ -39,6 +39,7 @@ import {
 } from "@/api/tracker";
 import type { SessionInfo, SessionScope, SessionStatus } from "@/api/types";
 import { SessionPaymentBanner } from "@/components/SessionPaymentBanner";
+import { SessionPaymentModal } from "@/components/SessionPaymentModal";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input, Select } from "@/components/ui/Field";
@@ -113,15 +114,28 @@ export function SessionsPage() {
   // Delete modal state
   const [deletingSession, setDeletingSession] = useState<SessionInfo | null>(null);
 
+  // Payment popup modal shown immediately after signing up for a Monzo-priced session
+  const [paymentModalSession, setPaymentModalSession] = useState<SessionInfo | null>(null);
+
   const { data: settings } = useQuery({
     queryKey: ["club", slug, "settings"],
     queryFn: () => getClubSettings(slug),
     enabled: isAdmin,
   });
 
-  const { data: sessions = [], isLoading } = useQuery({
+  const {
+    data: sessions = [],
+    isLoading,
+    isFetching: sessionsFetching,
+    refetch: refetchSessions,
+  } = useQuery({
     queryKey: ["club", slug, "sessions", filter],
     queryFn: () => listClubSessions(slug, filter),
+    refetchInterval: (query) => {
+      const list = query.state.data ?? [];
+      return list.some((s) => s.viewer_payment?.status === "pending") ? 5_000 : false;
+    },
+    refetchIntervalInBackground: false,
   });
 
   const savedVenues =
@@ -136,6 +150,16 @@ export function SessionsPage() {
     if (sessionUuid) {
       queryClient.invalidateQueries({ queryKey: ["session", sessionUuid, "state"] });
     }
+  };
+
+  const replaceSessionInCache = (updated: SessionInfo) => {
+    queryClient.setQueriesData<SessionInfo[]>(
+      { queryKey: ["club", slug, "sessions"] },
+      (existing) =>
+        existing
+          ? existing.map((item) => (item.uuid === updated.uuid ? updated : item))
+          : existing
+    );
   };
 
   const createMutation = useMutation({
@@ -260,13 +284,14 @@ export function SessionsPage() {
   const signUpMutation = useMutation({
     mutationFn: (sessionUuid: string) => signUpForSession(sessionUuid),
     onSuccess: (updated) => {
+      replaceSessionInCache(updated);
       invalidateSessions(updated.uuid);
       queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
-      notify(
-        updated.viewer_payment?.status === "pending"
-          ? "Signed up! Use the Monzo.me link below to pay."
-          : "Signed up! You're on the session roster."
-      );
+      if (updated.viewer_payment?.status === "pending") {
+        setPaymentModalSession(updated);
+      } else {
+        notify("Signed up! You're on the session roster.");
+      }
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.message : "Could not sign up", "error");
@@ -276,6 +301,7 @@ export function SessionsPage() {
   const cancelSignUpMutation = useMutation({
     mutationFn: (sessionUuid: string) => cancelSessionSignup(sessionUuid),
     onSuccess: (updated) => {
+      replaceSessionInCache(updated);
       invalidateSessions(updated.uuid);
       queryClient.invalidateQueries({ queryKey: ["club", slug, "payments"] });
       notify("Sign-up cancelled");
@@ -1452,6 +1478,18 @@ export function SessionsPage() {
           </div>
         )}
       </Modal>
+
+      {/* Monzo Payment Popup Modal (auto-opens on sign-up when Monzo payments are enabled) */}
+      <SessionPaymentModal
+        session={
+          paymentModalSession
+            ? (sessions.find((s) => s.uuid === paymentModalSession.uuid) ?? paymentModalSession)
+            : null
+        }
+        onClose={() => setPaymentModalSession(null)}
+        onRefresh={() => refetchSessions()}
+        refreshing={sessionsFetching}
+      />
     </div>
   );
 }

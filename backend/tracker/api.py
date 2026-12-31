@@ -149,7 +149,7 @@ def _build_club_monzo_webhook_url(club: Club, request) -> str | None:
     if not club.monzo_webhook_secret:
         return None
     base_url = get_app_base_url(request)
-    return f"{base_url}/api/tracker/webhooks/monzo/{club.monzo_webhook_secret}"
+    return f"{base_url}/api/tracker/clubs/{club.slug}/webhooks/monzo/{club.monzo_webhook_secret}"
 
 
 def _serialize_club_settings(club: Club, request=None) -> ClubSettingsOut:
@@ -1146,6 +1146,7 @@ def list_monzo_webhook_events(request, slug: str, limit: int = 20):
             id=ev.id,
             event_type=ev.event_type,
             monzo_transaction_id=ev.monzo_transaction_id,
+            monzo_account_id=ev.monzo_account_id,
             amount_pence=ev.amount_pence,
             currency=ev.currency,
             reference_text=ev.reference_text,
@@ -1160,18 +1161,18 @@ def list_monzo_webhook_events(request, slug: str, limit: int = 20):
     ]
 
 
-@router.post("/webhooks/monzo/{webhook_secret}", response=MonzoWebhookReceiveOut)
-def receive_monzo_webhook(request, webhook_secret: str):
+@router.post("/clubs/{slug}/webhooks/monzo/{webhook_secret}", response=MonzoWebhookReceiveOut)
+def receive_monzo_webhook(request, slug: str, webhook_secret: str):
     """
-    Central Monzo webhook endpoint for all clubs.
-    Monzo does not sign webhook requests, so each club uses a unique unguessable
-    secret path segment that authenticates and routes the event to that club.
+    Per-club Monzo webhook endpoint.
+    Scoped to a single club via `{slug}` and authenticated by the club's unguessable
+    `{webhook_secret}` token (Monzo does not sign webhook requests with an HMAC header).
     """
     token = webhook_secret.strip()
     if not token:
         raise HttpError(404, "Webhook not found.")
 
-    club = Club.objects.filter(monzo_webhook_secret=token).first()
+    club = Club.objects.filter(slug=slug, monzo_webhook_secret=token).first()
     if club is None or not club.monzo_webhook_secret or not hmac.compare_digest(
         club.monzo_webhook_secret, token
     ):
