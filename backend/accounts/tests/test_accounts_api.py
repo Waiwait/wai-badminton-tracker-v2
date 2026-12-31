@@ -1194,3 +1194,61 @@ def test_superuser_created_directly_sees_admins_club(client):
     admins = [m for m in items if m["club"]["slug"] == "admins"]
     assert admins, items
     assert admins[0]["role"] == "owner"
+
+
+@pytest.mark.django_db
+def test_email_verify_does_not_outer_join_for_update(client):
+    """Regression test: PostgreSQL rejects SELECT ... LEFT OUTER JOIN ... FOR UPDATE."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    invite_club = Club.objects.create(name="PG Safe Club", slug="pg-safe-club")
+
+    # 1. Magic-link verification
+    mail.outbox.clear()
+    req = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "magic-pg@example.com", "invite_token": invite_club.invite_token},
+    )
+    assert req.status_code == 200
+    url_match = re.search(
+        r"https?://[^\s]+/auth/verify\?token=([A-Za-z0-9_\-%]+)",
+        mail.outbox[0].body,
+    )
+    assert url_match is not None
+    token = parse_qs(urlparse(url_match.group(0)).query)["token"][0]
+
+    with CaptureQueriesContext(connection) as magic_queries:
+        verify_resp = post_json(client, "/api/accounts/email/verify", {"token": token})
+    assert verify_resp.status_code == 200
+    assert verify_resp.json()["invited_club_slug"] == "pg-safe-club"
+    for q in magic_queries:
+        sql = q["sql"].upper()
+        if "ACCOUNTS_EMAILLOGINCHALLENGE" in sql and sql.startswith("SELECT"):
+            assert "LEFT OUTER JOIN" not in sql, q["sql"]
+
+    # 2. 6-digit code verification
+    client.post("/api/accounts/logout")
+    mail.outbox.clear()
+    req2 = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "code-pg@example.com", "invite_token": invite_club.invite_token},
+    )
+    assert req2.status_code == 200
+    code = re.search(r"\b(\d{6})\b", mail.outbox[0].subject).group(1)
+
+    with CaptureQueriesContext(connection) as code_queries:
+        verify_resp2 = post_json(
+            client,
+            "/api/accounts/email/verify",
+            {"email": "code-pg@example.com", "code": code, "invite_token": invite_club.invite_token},
+        )
+    assert verify_resp2.status_code == 200
+    assert verify_resp2.json()["invited_club_slug"] == "pg-safe-club"
+    for q in code_queries:
+        sql = q["sql"].upper()
+        if "ACCOUNTS_EMAILLOGINCHALLENGE" in sql and sql.startswith("SELECT"):
+            assert "LEFT OUTER JOIN" not in sql, q["sql"]
+
