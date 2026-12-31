@@ -7,7 +7,13 @@ from django.test import Client
 from django.utils import timezone
 
 from accounts.models import Account, Club, ClubMembership
-from tracker.models import MonzoWebhookEvent, Player, PlayerSession
+from tracker.models import MonzoWebhookEvent, Player, PlayerSession, Session
+from tracker.monzo import (
+    PAYMENT_REF_MAX_LENGTH,
+    build_payment_reference,
+    extract_payment_references,
+    parse_deterministic_reference,
+)
 
 
 def post_json(client, url: str, data: dict | None = None):
@@ -640,3 +646,147 @@ def test_monzo_register_webhook_requires_account_id_when_multiple_accounts(clien
         assert resp.status_code == 400
         assert "acc_000011111111" in resp.json()["detail"]
         assert "acc_000022222222" in resp.json()["detail"]
+
+
+def test_build_and_extract_deterministic_payment_references():
+    # Basic format and 18-char Faster Payments cap
+    assert build_payment_reference(12, 45, "Alice") == "BMT-S12P45-ALICE"
+    long_ref = build_payment_reference(12, 45, "Christopher Smith")
+    assert long_ref == "BMT-S12P45-CHRISTO"
+    assert len(long_ref) == PAYMENT_REF_MAX_LENGTH
+
+    # Accented letters, hyphens, spaces, and digits in player name
+    assert build_payment_reference(7, 8, "José García") == "BMT-S7P8-JOSEGARCI"
+    assert build_payment_reference(12, 45, "Wei-Lin 2") == "BMT-S12P45-WEILIN"
+
+    # Non-ASCII-only name or huge IDs omit the name hint cleanly
+    assert build_payment_reference(12, 45, "王伟") == "BMT-S12P45"
+    assert build_payment_reference(123456, 789012, "Alice") == "BMT-S123456P789012"
+
+    # Extraction normalizes deterministic variants (case, stripped hyphens, extra prose)
+    assert extract_payment_references("BMT-S12P45-ALICE") == ["BMT-S12P45-ALICE"]
+    assert extract_payment_references("Faster Payment ref bmts12p45alice") == ["BMT-S12P45-ALICE"]
+    assert extract_payment_references("Paid BMT-S12-P45 thanks") == ["BMT-S12P45"]
+    assert extract_payment_references("BMT S12P45 ALICE") == ["BMT-S12P45"]
+    assert extract_payment_references("Legacy ref bmt7k4m9p") == ["BMT-7K4M9P"]
+    assert extract_payment_references("BMT-S0P1-ALICE BMT-S99999999999999P1") == []
+
+    # Parsing deterministic references returns (session_id, player_id) or None
+    assert parse_deterministic_reference("BMT-S12P45-ALICE") == (12, 45)
+    assert parse_deterministic_reference("BMT-S12P45") == (12, 45)
+    assert parse_deterministic_reference("BMT-7K4M9P") is None
+
+
+@pytest.mark.django_db
+def test_deterministic_reference_persists_across_resignup_and_matches_variants_and_legacy(client):
+    club, owner = _setup_club_with_owner("smash", "owner@smash.com")
+    alice_acc, alice_player = _setup_linked_member(club, "Alice", "alice@smash.com")
+    bob_acc, bob_player = _setup_linked_member(club, "Bob", "bob@smash.com", gender="M")
+    charlie_acc, charlie_player = _setup_linked_member(
+        club, "Charlie", "charlie@smash.com", gender="M"
+    )
+
+    client.force_login(owner)
+    patch_json(
+        client,
+        "/api/tracker/clubs/smash/settings",
+        {
+            "monzo_payments_enabled": True,
+            "monzo_username": "smashclub",
+            "default_session_price": "8.00",
+        },
+    )
+    future_day = timezone.localdate() + timedelta(days=3)
+    session_resp = post_json(
+        client,
+        "/api/tracker/clubs/smash/sessions",
+        {"venue": "Main Hall", "session_date": future_day.isoformat(), "active": False},
+    )
+    session_uuid = session_resp.json()["uuid"]
+    session = Session.objects.get(uuid=session_uuid)
+
+    # 1. Alice gets exact deterministic ref, and gets the exact same ref after cancel + re-signup
+    client.force_login(alice_acc)
+    first_ref = post_json(client, f"/api/tracker/sessions/{session_uuid}/signup").json()[
+        "viewer_payment"
+    ]["payment_reference"]
+    expected_alice_ref = f"BMT-S{session.id}P{alice_player.id}-ALICE"
+    assert first_ref == expected_alice_ref
+
+    assert client.delete(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 200
+    second_ref = post_json(client, f"/api/tracker/sessions/{session_uuid}/signup").json()[
+        "viewer_payment"
+    ]["payment_reference"]
+    assert second_ref == expected_alice_ref
+
+    # 2. Bob and Charlie sign up; simulate Charlie having a legacy random BMT-XXXXXX reference
+    client.force_login(bob_acc)
+    bob_ref = post_json(client, f"/api/tracker/sessions/{session_uuid}/signup").json()[
+        "viewer_payment"
+    ]["payment_reference"]
+    assert bob_ref == f"BMT-S{session.id}P{bob_player.id}-BOB"
+
+    client.force_login(charlie_acc)
+    post_json(client, f"/api/tracker/sessions/{session_uuid}/signup")
+    charlie_ps = PlayerSession.objects.get(session=session, player=charlie_player)
+    charlie_ps.payment_reference = "BMT-7K4M9P"
+    charlie_ps.save(update_fields=["payment_reference"])
+
+    club.refresh_from_db()
+    webhook_url = f"/api/tracker/clubs/smash/webhooks/monzo/{club.monzo_webhook_secret}"
+    monzo_client = Client(enforce_csrf_checks=True)
+
+    # 3. Deterministic ID-only / truncated name hint still matches Alice
+    alice_wh = post_json(
+        monzo_client,
+        webhook_url,
+        {
+            "type": "transaction.created",
+            "data": {
+                "id": "tx_alice_id_only",
+                "amount": 800,
+                "currency": "GBP",
+                "notes": f"BMT-S{session.id}P{alice_player.id}",
+            },
+        },
+    )
+    assert alice_wh.status_code == 200
+    assert alice_wh.json()["status"] == "matched"
+    assert PlayerSession.objects.get(session=session, player=alice_player).paid is True
+
+    # 4. Renamed/truncated name hint still matches Bob via deterministic (session_id, player_id)
+    bob_wh = post_json(
+        monzo_client,
+        webhook_url,
+        {
+            "type": "transaction.created",
+            "data": {
+                "id": "tx_bob_truncated",
+                "amount": 800,
+                "currency": "GBP",
+                "description": f"Faster Payment bmts{session.id}p{bob_player.id}robert",
+            },
+        },
+    )
+    assert bob_wh.status_code == 200
+    assert bob_wh.json()["status"] == "matched"
+    assert PlayerSession.objects.get(session=session, player=bob_player).paid is True
+
+    # 5. Legacy random BMT-XXXXXX reference still matches Charlie
+    charlie_wh = post_json(
+        monzo_client,
+        webhook_url,
+        {
+            "type": "transaction.created",
+            "data": {
+                "id": "tx_charlie_legacy",
+                "amount": 800,
+                "currency": "GBP",
+                "notes": "bmt7k4m9p",
+            },
+        },
+    )
+    assert charlie_wh.status_code == 200
+    assert charlie_wh.json()["status"] == "matched"
+    assert PlayerSession.objects.get(session=session, player=charlie_player).paid is True
+

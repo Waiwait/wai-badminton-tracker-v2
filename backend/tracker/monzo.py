@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
@@ -12,6 +13,7 @@ from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from ninja.errors import HttpError
 
@@ -27,12 +29,21 @@ MONZO_ME_BASE = "https://monzo.me"
 MONZO_USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 MONZO_ACCOUNT_ID_RE = re.compile(r"^acc_[A-Za-z0-9]{8,60}$")
 
-# Unambiguous uppercase alphabet (no 0/O, 1/I/L)
 PAYMENT_REF_PREFIX = "BMT"
-PAYMENT_REF_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-PAYMENT_REF_LENGTH = 6
+PAYMENT_REF_MAX_LENGTH = 18  # Fits UK Faster Payments 18-character reference limit
+_MAX_DB_ID = 2_147_483_647
+
+# Deterministic format: BMT-S{session_id}P{player_id}-{NAME} (e.g. BMT-S12P45-ALICE)
+PAYMENT_REF_DETERMINISTIC_RE = re.compile(
+    r"(?<![A-Z0-9])BMT[-\s_]?S(\d+)[-\s_]?P(\d+)(?:[-_]?([A-Z]+))?(?![A-Z0-9])",
+    re.IGNORECASE,
+)
+# Combined extractor for deterministic refs and legacy random BMT-XXXXXX refs
 PAYMENT_REF_EXTRACT_RE = re.compile(
-    r"BMT[-\s_]?([A-Z0-9]{6})(?![A-Z0-9])",
+    r"(?<![A-Z0-9])BMT[-\s_]?"
+    r"(?:S(?P<session_id>\d+)[-\s_]?P(?P<player_id>\d+)(?:[-_]?(?P<name>[A-Z]+))?"
+    r"|(?P<legacy>[A-Z0-9]{6}))"
+    r"(?![A-Z0-9])",
     re.IGNORECASE,
 )
 
@@ -141,30 +152,65 @@ def rotate_club_webhook_secret(club: Club) -> str:
     return club.monzo_webhook_secret
 
 
-def generate_payment_reference() -> str:
-    suffix = "".join(secrets.choice(PAYMENT_REF_ALPHABET) for _ in range(PAYMENT_REF_LENGTH))
-    return f"{PAYMENT_REF_PREFIX}-{suffix}"
+def _sanitize_name_hint(player_name: str, max_length: int) -> str:
+    if max_length <= 0 or not player_name:
+        return ""
+    ascii_name = (
+        unicodedata.normalize("NFKD", player_name)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    letters_only = re.sub(r"[^A-Za-z]+", "", ascii_name).upper()
+    return letters_only[:max_length]
+
+
+def build_payment_reference(session_id: int, player_id: int, player_name: str = "") -> str:
+    """
+    Build a deterministic, human-readable payment reference for a (session, player) pair.
+
+    Format: ``BMT-S{session_id}P{player_id}-{NAME}`` (capped at 18 chars to fit UK Faster
+    Payments limits; omits the name hint if no space remains or the name has no ASCII letters).
+    """
+    base = f"{PAYMENT_REF_PREFIX}-S{session_id}P{player_id}"
+    remaining = PAYMENT_REF_MAX_LENGTH - len(base) - 1  # reserve 1 char for "-"
+    name_hint = _sanitize_name_hint(player_name, remaining)
+    if name_hint:
+        return f"{base}-{name_hint}"
+    return base
+
+
+def generate_payment_reference(ps: PlayerSession) -> str:
+    return build_payment_reference(ps.session_id, ps.player_id, ps.player.name)
 
 
 def ensure_payment_reference(ps: PlayerSession) -> str:
-    """Return existing payment_reference or atomically generate and persist a unique one."""
+    """Return existing payment_reference or atomically persist the deterministic one."""
     if ps.payment_reference:
         return ps.payment_reference
 
-    for _ in range(10):
-        candidate = generate_payment_reference()
-        try:
-            with transaction.atomic():
-                PlayerSession.objects.filter(pk=ps.pk, payment_reference__isnull=True).update(
-                    payment_reference=candidate
-                )
-        except IntegrityError:
-            continue
-        ps.refresh_from_db(fields=["payment_reference"])
-        if ps.payment_reference:
-            return ps.payment_reference
+    candidate = generate_payment_reference(ps)
+    with transaction.atomic():
+        PlayerSession.objects.filter(
+            Q(payment_reference__isnull=True) | Q(payment_reference=""),
+            pk=ps.pk,
+        ).update(payment_reference=candidate)
+    ps.refresh_from_db(fields=["payment_reference"])
+    if ps.payment_reference:
+        return ps.payment_reference
 
-    raise RuntimeError("Failed to generate a unique payment reference after multiple attempts.")
+    raise RuntimeError("Failed to persist payment reference.")
+
+
+def parse_deterministic_reference(ref: str) -> tuple[int, int] | None:
+    """Return ``(session_id, player_id)`` if ``ref`` is a deterministic payment reference."""
+    match = PAYMENT_REF_DETERMINISTIC_RE.fullmatch(ref.strip())
+    if not match:
+        return None
+    session_id = int(match.group(1))
+    player_id = int(match.group(2))
+    if not (1 <= session_id <= _MAX_DB_ID and 1 <= player_id <= _MAX_DB_ID):
+        return None
+    return session_id, player_id
 
 
 def build_monzo_me_url(username: str, amount: Decimal, reference: str) -> str:
@@ -175,7 +221,7 @@ def build_monzo_me_url(username: str, amount: Decimal, reference: str) -> str:
 
 
 def extract_payment_references(*texts: str) -> list[str]:
-    """Extract normalized BMT-XXXXXX payment references in order of appearance, deduplicated."""
+    """Extract normalized payment references (deterministic and legacy) in order, deduplicated."""
     found: list[str] = []
     seen: set[str] = set()
     for raw_text in texts:
@@ -187,7 +233,19 @@ def extract_payment_references(*texts: str) -> list[str]:
             variants.append(unquoted)
         for text in variants:
             for match in PAYMENT_REF_EXTRACT_RE.finditer(text):
-                normalized = f"{PAYMENT_REF_PREFIX}-{match.group(1).upper()}"
+                if match.group("session_id") is not None:
+                    session_id = int(match.group("session_id"))
+                    player_id = int(match.group("player_id"))
+                    if not (1 <= session_id <= _MAX_DB_ID and 1 <= player_id <= _MAX_DB_ID):
+                        continue
+                    name = (match.group("name") or "").upper()
+                    normalized = (
+                        f"{PAYMENT_REF_PREFIX}-S{session_id}P{player_id}-{name}"
+                        if name
+                        else f"{PAYMENT_REF_PREFIX}-S{session_id}P{player_id}"
+                    )
+                else:
+                    normalized = f"{PAYMENT_REF_PREFIX}-{match.group('legacy').upper()}"
                 if normalized not in seen:
                     seen.add(normalized)
                     found.append(normalized)
@@ -408,7 +466,7 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
         if not candidate_refs:
             return _record_event(
                 MonzoWebhookEvent.Status.UNMATCHED,
-                "No session payment reference (BMT-XXXXXX) found in transaction fields.",
+                "No session payment reference (e.g. BMT-S12P45-NAME) found in transaction fields.",
             )
 
         matched_ps = (
@@ -417,6 +475,24 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
             .filter(session__club=club, payment_reference__in=candidate_refs)
             .first()
         )
+        if matched_ps is None:
+            for ref in candidate_refs:
+                parsed = parse_deterministic_reference(ref)
+                if parsed is None:
+                    continue
+                session_id, player_id = parsed
+                matched_ps = (
+                    PlayerSession.objects.select_for_update()
+                    .select_related("session", "player")
+                    .filter(
+                        session__club=club,
+                        session_id=session_id,
+                        player_id=player_id,
+                    )
+                    .first()
+                )
+                if matched_ps is not None:
+                    break
         if matched_ps is None:
             return _record_event(
                 MonzoWebhookEvent.Status.UNMATCHED,

@@ -581,7 +581,7 @@ export function SettingsPage() {
                 placeholder="e.g. londonbadminton"
                 hint={
                   cleanedPreviewUser
-                    ? `Link preview: https://monzo.me/${cleanedPreviewUser}/${previewPrice}?d=BMT-XXXXXX`
+                    ? `Link preview: https://monzo.me/${cleanedPreviewUser}/${previewPrice}?d=BMT-S12P45-ALICE`
                     : "The username after monzo.me/ (you can also paste your full monzo.me link)."
                 }
                 required={form.monzo_payments_enabled}
