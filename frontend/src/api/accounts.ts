@@ -2,10 +2,12 @@ import { apiDelete, apiFetch, apiPatch, apiPost } from "./client";
 import type {
   Account,
   AuthConfig,
+  ClubInvite,
   ClubMemberAdmin,
   ClubSummary,
   GlobalClubAdmin,
   GlobalUserAdmin,
+  InviteInfo,
   Membership,
 } from "./types";
 
@@ -21,26 +23,57 @@ export function fetchAuthConfig(): Promise<AuthConfig> {
   return apiFetch<AuthConfig>("/api/accounts/auth-config");
 }
 
-export function requestEmailLogin(email: string): Promise<{
+export function requestEmailLogin(
+  email: string,
+  inviteToken?: string
+): Promise<{
   status: string;
   expires_in_seconds: number;
 }> {
   return apiPost<{ status: string; expires_in_seconds: number }>("/api/accounts/email/request", {
     email,
+    ...(inviteToken ? { invite_token: inviteToken } : {}),
   });
 }
 
 export function verifyEmailLogin(
-  payload: { token: string } | { email: string; code: string }
+  payload: { token: string } | { email: string; code: string; invite_token?: string }
 ): Promise<Account> {
   return apiPost<Account>("/api/accounts/email/verify", payload);
 }
 
-export function getGoogleLoginUrl(next?: string): string {
+export function getGoogleLoginUrl(next?: string, inviteToken?: string): string {
+  const params = new URLSearchParams();
   if (next && next.startsWith("/") && !next.startsWith("//")) {
-    return `/api/accounts/google/start?next=${encodeURIComponent(next)}`;
+    params.set("next", next);
   }
-  return "/api/accounts/google/start";
+  if (inviteToken) {
+    params.set("invite", inviteToken);
+  }
+  const qs = params.toString();
+  return qs ? `/api/accounts/google/start?${qs}` : "/api/accounts/google/start";
+}
+
+export function getInviteInfo(inviteToken: string): Promise<InviteInfo> {
+  return apiFetch<InviteInfo>(`/api/accounts/invites/${encodeURIComponent(inviteToken)}`);
+}
+
+export function acceptInvite(inviteToken: string): Promise<Account> {
+  return apiPost<Account>(`/api/accounts/invites/${encodeURIComponent(inviteToken)}/accept`);
+}
+
+export function getClubInvite(slug: string): Promise<ClubInvite> {
+  return apiFetch<ClubInvite>(`/api/accounts/clubs/${encodeURIComponent(slug)}/invite`);
+}
+
+export function updateClubInvite(slug: string, inviteEnabled: boolean): Promise<ClubInvite> {
+  return apiPatch<ClubInvite>(`/api/accounts/clubs/${encodeURIComponent(slug)}/invite`, {
+    invite_enabled: inviteEnabled,
+  });
+}
+
+export function rotateClubInvite(slug: string): Promise<ClubInvite> {
+  return apiPost<ClubInvite>(`/api/accounts/clubs/${encodeURIComponent(slug)}/invite/rotate`);
 }
 
 export function logout(): Promise<{ status: string }> {

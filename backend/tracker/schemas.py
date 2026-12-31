@@ -21,6 +21,8 @@ class ClubSettingsOut(Schema):
     played_against_weight: int
     gender_weight: int
     skill_difference_weight: int
+    session_signups_enabled: bool = False
+    payments_enabled: bool = False
     monzo_payments_enabled: bool = False
     monzo_username: str = ""
     default_session_price: Decimal | None = None
@@ -41,6 +43,8 @@ class ClubSettingsUpdateIn(Schema):
     played_against_weight: int | None = None
     gender_weight: int | None = None
     skill_difference_weight: int | None = None
+    session_signups_enabled: bool | None = None
+    payments_enabled: bool | None = None
     monzo_payments_enabled: bool | None = None
     monzo_username: str | None = None
     default_session_price: Decimal | float | int | str | None = None
@@ -213,14 +217,28 @@ class SessionOut(Schema):
     signup_open: bool = True
     max_players: int | None = None
     price: Decimal | None = None
+    payments_enabled: bool = False
+    session_signups_enabled: bool = False
+    club_payments_enabled: bool = False
     monzo_payments_enabled: bool = False
     monzo_webhook_connected: bool = False
     max_courts: int
     player_count: int = 0
+    paid_count: int | None = None
     match_count: int = 0
     is_signed_up: bool = False
     viewer_payment: SessionViewerPaymentOut | None = None
     signed_up_players: list[SessionSignedUpPlayerOut] = []
+
+
+class SessionListOut(Schema):
+    items: list[SessionOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_previous: bool
 
 
 class SessionCreateIn(Schema):

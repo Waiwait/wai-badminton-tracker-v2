@@ -88,6 +88,10 @@ class Session(models.Model):
         validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("9999.99"))],
         help_text="Optional session price in GBP (defaults from club settings when enabled).",
     )
+    payments_enabled = models.BooleanField(
+        default=False,
+        help_text="Whether payment tracking is enabled for this session.",
+    )
     ended_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

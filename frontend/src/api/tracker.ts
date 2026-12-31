@@ -17,6 +17,7 @@ import type {
   RemoveInactivePlayersResult,
   ResetSigmaResult,
   SessionInfo,
+  SessionListResult,
   SessionPair,
   SessionPlayer,
   SessionScope,
@@ -36,6 +37,8 @@ export interface ClubSettingsUpdatePayload {
   played_against_weight?: number;
   gender_weight?: number;
   skill_difference_weight?: number;
+  session_signups_enabled?: boolean;
+  payments_enabled?: boolean;
   monzo_payments_enabled?: boolean;
   monzo_username?: string;
   default_session_price?: string | number | null;
@@ -170,10 +173,15 @@ export function removeInactiveClubPlayers(
 
 export function listClubSessions(
   slug: string,
-  scope: SessionScope = "all"
-): Promise<SessionInfo[]> {
-  const qs = scope ? `?scope=${encodeURIComponent(scope)}` : "";
-  return apiFetch<SessionInfo[]>(
+  scope: SessionScope = "all",
+  options?: { page?: number; pageSize?: number }
+): Promise<SessionListResult> {
+  const search = new URLSearchParams();
+  if (scope) search.set("scope", scope);
+  if (options?.page) search.set("page", String(options.page));
+  if (options?.pageSize) search.set("page_size", String(options.pageSize));
+  const qs = search.toString() ? `?${search.toString()}` : "";
+  return apiFetch<SessionListResult>(
     `/api/tracker/clubs/${encodeURIComponent(slug)}/sessions${qs}`
   );
 }

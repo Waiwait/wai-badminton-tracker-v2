@@ -6,6 +6,10 @@ export interface ClubSummary {
   slug: string;
   max_courts: number;
   timezone: string;
+  is_admin_club?: boolean;
+  session_signups_enabled?: boolean;
+  payments_enabled?: boolean;
+  monzo_payments_enabled?: boolean;
 }
 
 export interface LinkedPlayer {
@@ -29,7 +33,21 @@ export interface Account {
   email_verified: boolean;
   is_superuser: boolean;
   can_create_clubs: boolean;
+  invited_club_slug?: string | null;
   memberships: Membership[];
+}
+
+export interface InviteInfo {
+  club_name: string;
+  club_slug: string;
+  is_admin_club: boolean;
+  grants_club_creator: boolean;
+}
+
+export interface ClubInvite {
+  invite_enabled: boolean;
+  invite_token: string | null;
+  invite_url: string | null;
 }
 
 export interface UserClubBrief {
@@ -59,6 +77,7 @@ export interface GlobalClubAdmin {
   slug: string;
   max_courts: number;
   timezone: string;
+  is_admin_club?: boolean;
   created_at: string;
   member_count: number;
   player_count: number;
@@ -96,6 +115,8 @@ export interface ClubSettings {
   played_against_weight: number;
   gender_weight: number;
   skill_difference_weight: number;
+  session_signups_enabled?: boolean;
+  payments_enabled?: boolean;
   monzo_payments_enabled?: boolean;
   monzo_username?: string;
   default_session_price?: string | null;
@@ -226,14 +247,28 @@ export interface SessionInfo {
   signup_open?: boolean;
   max_players?: number | null;
   price?: string | null;
+  payments_enabled?: boolean;
+  session_signups_enabled?: boolean;
+  club_payments_enabled?: boolean;
   monzo_payments_enabled?: boolean;
   monzo_webhook_connected?: boolean;
   max_courts: number;
   player_count?: number;
+  paid_count?: number | null;
   match_count?: number;
   is_signed_up?: boolean;
   viewer_payment?: SessionViewerPayment | null;
   signed_up_players?: SessionSignedUpPlayer[];
+}
+
+export interface SessionListResult {
+  items: SessionInfo[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_next: boolean;
+  has_previous: boolean;
 }
 
 export interface PaymentSessionHeader {

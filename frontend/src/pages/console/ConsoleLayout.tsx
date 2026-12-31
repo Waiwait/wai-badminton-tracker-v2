@@ -73,6 +73,11 @@ export function ConsoleLayout() {
     );
   }
 
+  const paymentsEnabled = Boolean(currentMembership.club.payments_enabled);
+  const switchableClubs = approvedClubs.filter(
+    (m) => !m.club.is_admin_club || m.club.slug === slug
+  );
+
   const navItems = isAdmin
     ? [
         { to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 },
@@ -82,7 +87,9 @@ export function ConsoleLayout() {
           icon: Users,
           badge: pendingMemberships.length,
         },
-        { to: `/c/${slug}/payments`, label: "Payments", icon: CreditCard, badge: 0 },
+        ...(paymentsEnabled
+          ? [{ to: `/c/${slug}/payments`, label: "Payments", icon: CreditCard, badge: 0 }]
+          : []),
         { to: `/c/${slug}/settings`, label: "Settings", icon: Settings, badge: 0 },
       ]
     : [{ to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 }];
@@ -108,7 +115,7 @@ export function ConsoleLayout() {
             </div>
           </div>
 
-          {approvedClubs.length > 1 && (
+          {switchableClubs.length > 1 && (
             <div className="relative">
               <select
                 aria-label="Switch club"
@@ -116,7 +123,7 @@ export function ConsoleLayout() {
                 onChange={(e) => navigate(`/c/${e.target.value}/sessions`)}
                 className="w-full appearance-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/90 px-3 py-1.5 pr-8 text-xs font-medium text-slate-700 dark:text-slate-200 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none cursor-pointer"
               >
-                {approvedClubs.map((m) => (
+                {switchableClubs.map((m) => (
                   <option key={m.club.slug} value={m.club.slug}>
                     {m.club.name}
                   </option>
@@ -243,7 +250,10 @@ export function ConsoleLayout() {
       {navItems.length > 1 && (
         <nav
           aria-label="Mobile club navigation"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 grid grid-cols-4 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-surface/95 backdrop-blur"
+          className={cn(
+            "md:hidden fixed bottom-0 inset-x-0 z-30 grid border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-surface/95 backdrop-blur",
+            navItems.length === 4 ? "grid-cols-4" : "grid-cols-3"
+          )}
         >
           {navItems.map(({ to, label, icon: Icon, badge }) => (
             <NavLink

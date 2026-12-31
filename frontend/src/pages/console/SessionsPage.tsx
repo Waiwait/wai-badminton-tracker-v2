@@ -5,6 +5,10 @@ import {
   Calendar,
   CalendarPlus,
   CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Clock,
   CreditCard,
   ExternalLink,
@@ -37,7 +41,7 @@ import {
   signUpForSession,
   updateClubSession,
 } from "@/api/tracker";
-import type { SessionInfo, SessionScope, SessionStatus } from "@/api/types";
+import type { SessionInfo, SessionListResult, SessionScope, SessionStatus } from "@/api/types";
 import { SessionPaymentBanner } from "@/components/SessionPaymentBanner";
 import { SessionPaymentModal } from "@/components/SessionPaymentModal";
 import { Badge } from "@/components/ui/Badge";
@@ -50,6 +54,7 @@ import { cn, formatGbp, formatSessionDate, getTodayLocalIsoDate } from "@/lib/ut
 import { PlayerChip } from "@/pages/live/PlayerChip";
 
 const CUSTOM_VENUE_VALUE = "__custom__";
+const SESSIONS_PAGE_SIZE = 10;
 
 function resolveStatus(session: SessionInfo): SessionStatus {
   if (session.status) return session.status;
@@ -86,6 +91,8 @@ export function SessionsPage() {
   const linkedPlayer = membership?.linked_player ?? null;
 
   const [filter, setFilter] = useState<SessionScope>("upcoming");
+  const [page, setPage] = useState(1);
+  const [expandedRosters, setExpandedRosters] = useState<Record<string, boolean>>({});
 
   // Create modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -123,27 +130,56 @@ export function SessionsPage() {
     enabled: isAdmin,
   });
 
+  const sessionSignupsEnabled = Boolean(
+    settings?.session_signups_enabled ?? membership?.club.session_signups_enabled ?? false
+  );
+  const paymentsEnabled = Boolean(
+    sessionSignupsEnabled &&
+      (settings?.payments_enabled ?? membership?.club.payments_enabled ?? false)
+  );
+  const monzoPaymentsEnabled = Boolean(
+    paymentsEnabled &&
+      (settings?.monzo_payments_enabled ?? membership?.club.monzo_payments_enabled ?? false)
+  );
+
+  const effectiveFilter: SessionScope = sessionSignupsEnabled
+    ? filter
+    : filter === "past"
+      ? "past"
+      : "all";
+
   const {
-    data: sessions = [],
+    data: sessionsPage,
     isLoading,
     isFetching: sessionsFetching,
     refetch: refetchSessions,
   } = useQuery({
-    queryKey: ["club", slug, "sessions", filter],
-    queryFn: () => listClubSessions(slug, filter),
+    queryKey: ["club", slug, "sessions", effectiveFilter, page, SESSIONS_PAGE_SIZE],
+    queryFn: () =>
+      listClubSessions(slug, effectiveFilter, { page, pageSize: SESSIONS_PAGE_SIZE }),
     refetchInterval: (query) => {
-      const list = query.state.data ?? [];
+      const list = query.state.data?.items ?? [];
       return list.some((s) => s.viewer_payment?.status === "pending") ? 5_000 : false;
     },
     refetchIntervalInBackground: false,
   });
+
+  const sessions = sessionsPage?.items ?? [];
+  const totalSessions = sessionsPage?.total ?? sessions.length;
+  const totalPages = sessionsPage?.total_pages ?? 1;
+  const currentPage = sessionsPage?.page ?? page;
+  const hasPrevious = sessionsPage?.has_previous ?? currentPage > 1;
+  const hasNext = sessionsPage?.has_next ?? currentPage < totalPages;
 
   const savedVenues =
     settings === undefined
       ? ["Main Hall"]
       : (settings.venues ?? []).filter((v) => v.trim().length > 0);
   const maxCourts = settings?.max_courts ?? membership?.club.max_courts ?? 4;
-  const monzoPaymentsEnabled = Boolean(settings?.monzo_payments_enabled);
+
+  const toggleRosterExpanded = (sessionUuid: string) => {
+    setExpandedRosters((prev) => ({ ...prev, [sessionUuid]: !prev[sessionUuid] }));
+  };
 
   const invalidateSessions = (sessionUuid?: string) => {
     queryClient.invalidateQueries({ queryKey: ["club", slug, "sessions"] });
@@ -153,11 +189,14 @@ export function SessionsPage() {
   };
 
   const replaceSessionInCache = (updated: SessionInfo) => {
-    queryClient.setQueriesData<SessionInfo[]>(
+    queryClient.setQueriesData<SessionListResult>(
       { queryKey: ["club", slug, "sessions"] },
       (existing) =>
         existing
-          ? existing.map((item) => (item.uuid === updated.uuid ? updated : item))
+          ? {
+              ...existing,
+              items: existing.items.map((item) => (item.uuid === updated.uuid ? updated : item)),
+            }
           : existing
     );
   };
@@ -166,16 +205,23 @@ export function SessionsPage() {
     mutationFn: () => {
       const isCustom = selectedVenue === CUSTOM_VENUE_VALUE;
       const resolvedVenue = (isCustom ? customVenue : selectedVenue).trim() || "Main Hall";
-      const parsedMax = maxPlayers.trim() ? Number(maxPlayers) : null;
+      const parsedMax = sessionSignupsEnabled && maxPlayers.trim() ? Number(maxPlayers) : null;
       const trimmedPrice = sessionPrice.trim();
+      const resolvedActive = sessionSignupsEnabled ? createMode === "live" : true;
       return createClubSession(slug, {
         venue: resolvedVenue,
         session_date: sessionDate,
         start_time: startTime.trim() ? `${startTime.trim()}:00` : null,
-        active: createMode === "live",
-        signup_open: signupOpen,
+        active: resolvedActive,
+        signup_open: sessionSignupsEnabled ? signupOpen : false,
         max_players: parsedMax,
-        ...(monzoPaymentsEnabled ? { price: trimmedPrice ? trimmedPrice : "0.00" } : {}),
+        ...(paymentsEnabled
+          ? trimmedPrice
+            ? { price: trimmedPrice }
+            : monzoPaymentsEnabled
+              ? { price: "0.00" }
+              : {}
+          : {}),
         initial_courts: Number(initialCourts) || 0,
         save_venue: isCustom && saveCustomVenue,
       });
@@ -191,6 +237,7 @@ export function SessionsPage() {
         navigate(`/s/${created.uuid}`);
       } else {
         setFilter("upcoming");
+        setPage(1);
         notify("Upcoming session scheduled");
       }
     },
@@ -207,21 +254,25 @@ export function SessionsPage() {
       const trimmedTime = editStartTime.trim();
       const trimmedMax = editMaxPlayers.trim();
       const trimmedPrice = editPrice.trim();
-      const showPriceInEdit = monzoPaymentsEnabled || editingSession.price != null;
+      const showPriceInEdit = paymentsEnabled || editingSession.price != null;
       return updateClubSession(slug, editingSession.uuid, {
         venue: resolvedVenue,
         session_date: editDate,
         start_time: trimmedTime ? `${trimmedTime}:00` : undefined,
         clear_start_time: !trimmedTime,
-        max_players: trimmedMax ? Number(trimmedMax) : undefined,
-        clear_max_players: !trimmedMax,
+        ...(sessionSignupsEnabled
+          ? {
+              max_players: trimmedMax ? Number(trimmedMax) : undefined,
+              clear_max_players: !trimmedMax,
+              signup_open: editSignupOpen,
+            }
+          : {}),
         ...(showPriceInEdit
           ? {
               price: trimmedPrice ? trimmedPrice : undefined,
               clear_price: !trimmedPrice,
             }
           : {}),
-        signup_open: editSignupOpen,
         save_venue: isCustom && editSaveCustomVenue,
       });
     },
@@ -391,6 +442,7 @@ export function SessionsPage() {
   function renderSignupControls(session: SessionInfo, size: "sm" | "md" | "lg" = "sm") {
     const status = resolveStatus(session);
     if (status === "past") return null;
+    if (!sessionSignupsEnabled && !session.session_signups_enabled) return null;
 
     const isOpen = session.signup_open ?? true;
     const isSignedUp = Boolean(session.is_signed_up);
@@ -454,84 +506,129 @@ export function SessionsPage() {
 
   function renderRosterChips(session: SessionInfo) {
     const status = resolveStatus(session);
+    if (status === "past") return null;
+    if (!sessionSignupsEnabled && !session.session_signups_enabled) return null;
+
     const players = session.signed_up_players ?? [];
     const count = session.player_count ?? players.length;
-    const showAdminPaymentDots =
-      isAdmin && Boolean(session.monzo_payments_enabled) && Number(session.price ?? 0) > 0;
-
-    if (status === "past") return null;
+    const max = session.max_players ?? null;
+    const isFull = max != null && count >= max;
+    const fillPercent = max != null && max > 0 ? Math.min(100, Math.round((count / max) * 100)) : 0;
+    const isExpanded = Boolean(expandedRosters[session.uuid]);
+    const showAdminPaymentStatus =
+      isAdmin && Boolean(session.payments_enabled || (session.monzo_payments_enabled && Number(session.price ?? 0) > 0));
+    const paidCount =
+      session.paid_count ?? players.filter((p) => Boolean(p.paid)).length;
 
     return (
-      <div className="space-y-2 pt-1">
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <Users className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" />
-            Session roster ({count}
-            {session.max_players ? ` / ${session.max_players}` : ""})
-          </span>
-          {session.max_players != null && count >= session.max_players && (
-            <span className="font-medium text-rose-600 dark:text-rose-400">Full</span>
-          )}
-        </div>
-
-        {players.length === 0 ? (
-          <p className="rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-200 dark:border-slate-800 px-3 py-2.5 text-xs text-slate-500 dark:text-slate-400">
-            No one has signed up yet. Be the first to join the roster!
-          </p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {players.map((player) => {
-              const isSelf = linkedPlayer?.id === player.player_id;
-              return (
-                <span
-                  key={player.player_id}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-xl border px-2.5 py-1",
-                    isSelf
-                      ? "bg-brand-50/70 border-brand-200 dark:bg-brand-500/15 dark:border-brand-500/30"
-                      : "bg-slate-50 border-slate-200/80 dark:bg-slate-900/75 dark:border-slate-800"
-                  )}
-                >
-                  <PlayerChip name={player.name} gender={player.gender} compact />
-                  {showAdminPaymentDots &&
-                    (player.paid ? (
-                      <span
-                        title={
-                          player.payment_method === "monzo"
-                            ? "Paid via Monzo"
-                            : "Marked paid"
-                        }
-                        className="inline-flex items-center text-brand-600 dark:text-brand-400"
-                      >
-                        <CheckCircle2 className="h-3 w-3" />
-                      </span>
-                    ) : (
-                      <span
-                        title="Payment pending"
-                        className="inline-block h-1.5 w-1.5 rounded-full bg-amber-500"
-                      />
-                    ))}
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        removePlayerMutation.mutate({
-                          sessionUuid: session.uuid,
-                          playerId: player.player_id,
-                          playerName: player.name,
-                        })
-                      }
-                      disabled={removePlayerMutation.isPending}
-                      aria-label={`Remove ${player.name} from session`}
-                      title={`Remove ${player.name} from session roster`}
-                      className="ml-0.5 rounded-md p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
+      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => toggleRosterExpanded(session.uuid)}
+          aria-expanded={isExpanded}
+          aria-label={`Toggle signed-up players (${max != null ? `${count}/${max}` : `${count}`})`}
+          className="w-full px-3.5 py-2.5 text-left hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition-colors cursor-pointer space-y-2"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <Users className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                {max != null ? `${count}/${max}` : `${count} signed up`}
+              </span>
+              {max != null && (
+                <span className="text-xs text-slate-500 dark:text-slate-400">players</span>
+              )}
+              {isFull && <Badge tone="rose">Full</Badge>}
+              {showAdminPaymentStatus && count > 0 && (
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  · {paidCount}/{count} paid
                 </span>
-              );
-            })}
+              )}
+            </div>
+
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 dark:text-brand-300 shrink-0">
+              {isExpanded ? "Hide list" : "View list"}
+              {isExpanded ? (
+                <ChevronUp className="h-4 w-4" />
+              ) : (
+                <ChevronDown className="h-4 w-4" />
+              )}
+            </span>
+          </div>
+
+          {max != null && max > 0 && (
+            <div className="h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={cn(
+                  "h-full rounded-full transition-all",
+                  isFull ? "bg-rose-500 dark:bg-rose-400" : "bg-brand-600 dark:bg-brand-400"
+                )}
+                style={{ width: `${fillPercent}%` }}
+              />
+            </div>
+          )}
+        </button>
+
+        {isExpanded && (
+          <div className="border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-surface">
+            {players.length === 0 ? (
+              <p className="px-4 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                No one has signed up yet.
+              </p>
+            ) : (
+              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {players.map((player, idx) => {
+                  const isSelf = linkedPlayer?.id === player.player_id;
+                  return (
+                    <div
+                      key={player.player_id}
+                      className={cn(
+                        "flex items-center justify-between gap-2 px-3.5 py-2 text-sm",
+                        isSelf && "bg-brand-50/50 dark:bg-brand-500/10"
+                      )}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-5 text-right text-xs text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                          {idx + 1}.
+                        </span>
+                        <PlayerChip name={player.name} gender={player.gender} compact />
+                        {isSelf && <Badge tone="brand">You</Badge>}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {showAdminPaymentStatus &&
+                          (player.paid ? (
+                            <Badge tone="brand">
+                              <CheckCircle2 className="h-3 w-3" />
+                              {player.payment_method === "monzo" ? "Monzo" : "Paid"}
+                            </Badge>
+                          ) : (
+                            <Badge tone="amber">Unpaid</Badge>
+                          ))}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              removePlayerMutation.mutate({
+                                sessionUuid: session.uuid,
+                                playerId: player.player_id,
+                                playerName: player.name,
+                              })
+                            }
+                            disabled={removePlayerMutation.isPending}
+                            aria-label={`Remove ${player.name} from session`}
+                            title={`Remove ${player.name} from session roster`}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 cursor-pointer"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -566,7 +663,7 @@ export function SessionsPage() {
                   {formattedPrice}
                 </Badge>
               )}
-              {!isOpen && (
+              {sessionSignupsEnabled && !isOpen && (
                 <Badge tone="amber">
                   <Lock className="h-3 w-3" />
                   Sign-ups closed
@@ -592,6 +689,12 @@ export function SessionsPage() {
                 <LayoutGrid className="h-4 w-4 text-slate-400 dark:text-slate-500" />
                 Up to {session.max_courts} courts
               </span>
+              {!sessionSignupsEnabled && session.player_count !== undefined && (
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <Users className="h-4 w-4 text-slate-400 dark:text-slate-500" />
+                  {formatCount(session.player_count, "player")}
+                </span>
+              )}
               {session.match_count !== undefined && (
                 <span className="inline-flex items-center gap-1.5 tabular-nums">
                   <Trophy className="h-4 w-4 text-slate-400 dark:text-slate-500" />
@@ -653,7 +756,11 @@ export function SessionsPage() {
           <Link to={`/s/${session.uuid}`}>
             <Button
               size="lg"
-              variant={linkedPlayer && !isSignedUp && isOpen ? "secondary" : "primary"}
+              variant={
+                sessionSignupsEnabled && linkedPlayer && !isSignedUp && isOpen
+                  ? "secondary"
+                  : "primary"
+              }
             >
               <Play className="h-4 w-4" />
               Open Live Board
@@ -934,24 +1041,46 @@ export function SessionsPage() {
   const upcomingSessions = sessions.filter((s) => resolveStatus(s) === "upcoming");
   const pastSessions = sessions.filter((s) => resolveStatus(s) === "past");
 
+  const visibleTabs: { id: SessionScope; label: string }[] = sessionSignupsEnabled
+    ? [
+        { id: "upcoming", label: "Upcoming" },
+        { id: "past", label: "Past" },
+        { id: "all", label: "All" },
+      ]
+    : [
+        { id: "all", label: "All" },
+        { id: "past", label: "Past" },
+      ];
+
+  const handleFilterChange = (nextFilter: SessionScope) => {
+    setFilter(nextFilter);
+    setPage(1);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Sessions</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            {isAdmin
-              ? "Schedule upcoming sessions for member sign-ups, run the live court board, or review past results."
-              : "Sign up for upcoming club sessions to join the roster, follow live courts, or review past results."}
+            {sessionSignupsEnabled
+              ? isAdmin
+                ? "Schedule club nights, manage sign-ups, and run live courts."
+                : "Sign up for upcoming sessions, follow live courts, and check past results."
+              : isAdmin
+                ? "Start a live court board or review past sessions."
+                : "Follow live courts and check past session results."}
           </p>
         </div>
 
         {isAdmin && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" onClick={() => openCreateModal("upcoming")}>
-              <CalendarPlus className="h-4 w-4" />
-              Schedule session
-            </Button>
+            {sessionSignupsEnabled && (
+              <Button variant="secondary" onClick={() => openCreateModal("upcoming")}>
+                <CalendarPlus className="h-4 w-4" />
+                Schedule session
+              </Button>
+            )}
             <Button onClick={() => openCreateModal("live")}>
               <Plus className="h-4 w-4" />
               Start session
@@ -960,8 +1089,8 @@ export function SessionsPage() {
         )}
       </div>
 
-      {/* Unlinked Player Info Banner */}
-      {!linkedPlayer && (
+      {/* Unlinked Player Info Banner (only relevant when sign-ups are enabled) */}
+      {sessionSignupsEnabled && !linkedPlayer && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-sky-50/80 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/25 px-4 py-3 text-sm text-sky-900 dark:text-sky-200">
           <div className="flex items-start gap-2.5">
             <Info className="h-4 w-4 mt-0.5 shrink-0 text-sky-600 dark:text-sky-400" />
@@ -981,29 +1110,23 @@ export function SessionsPage() {
         </div>
       )}
 
-      {/* Filter Tabs: Upcoming / Past / All */}
+      {/* Filter Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label="Filter sessions"
           className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1"
         >
-          {(
-            [
-              { id: "upcoming", label: "Upcoming" },
-              { id: "past", label: "Past" },
-              { id: "all", label: "All" },
-            ] as const
-          ).map((tab) => (
+          {visibleTabs.map((tab) => (
             <button
               key={tab.id}
               type="button"
               role="tab"
-              aria-selected={filter === tab.id}
-              onClick={() => setFilter(tab.id)}
+              aria-selected={effectiveFilter === tab.id}
+              onClick={() => handleFilterChange(tab.id)}
               className={cn(
                 "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
-                filter === tab.id
+                effectiveFilter === tab.id
                   ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
                   : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
               )}
@@ -1015,7 +1138,7 @@ export function SessionsPage() {
 
         {!isLoading && (
           <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-            {sessions.length} {sessions.length === 1 ? "session" : "sessions"}
+            {totalSessions} {totalSessions === 1 ? "session" : "sessions"}
           </span>
         )}
       </div>
@@ -1027,7 +1150,7 @@ export function SessionsPage() {
           <div className="h-6 w-56 rounded bg-slate-200 dark:bg-slate-800" />
           <div className="h-10 w-40 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
         </div>
-      ) : filter === "upcoming" ? (
+      ) : effectiveFilter === "upcoming" ? (
         <div className="space-y-6">
           {liveSessions.map((session) => renderLiveHero(session))}
 
@@ -1038,7 +1161,7 @@ export function SessionsPage() {
                   Scheduled upcoming sessions
                 </h2>
                 <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-                  {upcomingSessions.length} scheduled
+                  {upcomingSessions.length} on this page
                 </span>
               </div>
               <div className="space-y-4">
@@ -1077,7 +1200,7 @@ export function SessionsPage() {
             </section>
           )}
         </div>
-      ) : filter === "past" ? (
+      ) : effectiveFilter === "past" ? (
         <section className="space-y-3">
           {pastSessions.length === 0 ? (
             <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/80 dark:border-slate-800 px-5 py-8 text-sm text-slate-500 dark:text-slate-400 text-center">
@@ -1092,9 +1215,29 @@ export function SessionsPage() {
       ) : (
         <div className="space-y-6">
           {sessions.length === 0 ? (
-            <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/80 dark:border-slate-800 px-5 py-8 text-sm text-slate-500 dark:text-slate-400 text-center">
-              No sessions created yet.
-            </div>
+            <section className="rounded-2xl bg-white dark:bg-surface border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-4">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
+                <Calendar className="h-6 w-6" />
+              </div>
+              <div className="space-y-1 max-w-sm mx-auto">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  {isAdmin ? "No active session right now" : "No sessions yet"}
+                </h2>
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  {isAdmin
+                    ? "Start a live session to open courts and generate balanced matchups."
+                    : "Sessions started by your club admins will appear here."}
+                </p>
+              </div>
+              {isAdmin && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button onClick={() => openCreateModal("live")}>
+                    <Plus className="h-4 w-4" />
+                    Start tonight&apos;s session
+                  </Button>
+                </div>
+              )}
+            </section>
           ) : (
             <>
               {liveSessions.map((session) => renderLiveHero(session))}
@@ -1123,44 +1266,84 @@ export function SessionsPage() {
         </div>
       )}
 
+      {/* Pagination Bar */}
+      {!isLoading && totalPages > 1 && (
+        <nav
+          aria-label="Sessions pagination"
+          className="flex items-center justify-between gap-3 pt-1"
+        >
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            Page {currentPage} of {totalPages}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={!hasPrevious || sessionsFetching}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              <ChevronLeft className="h-4 w-4" />
+              Previous
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={!hasNext || sessionsFetching}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+        </nav>
+      )}
+
       {/* Create Session Modal (Admin) */}
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title={createMode === "upcoming" ? "Schedule upcoming session" : "Start live session"}
+        title={
+          sessionSignupsEnabled && createMode === "upcoming"
+            ? "Schedule upcoming session"
+            : "Start live session"
+        }
         description={
-          createMode === "upcoming"
-            ? "Create a future session visible to club members so they can sign up onto the roster."
+          sessionSignupsEnabled && createMode === "upcoming"
+            ? "Create a future session so members can sign up ahead of time."
             : "Starting a new live session automatically ends any previous active session."
         }
       >
         <form onSubmit={handleCreateSubmit} className="space-y-4">
-          <div className="inline-flex w-full rounded-xl bg-slate-100 dark:bg-slate-800/90 p-1">
-            <button
-              type="button"
-              onClick={() => setCreateMode("upcoming")}
-              className={cn(
-                "flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                createMode === "upcoming"
-                  ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
-                  : "text-slate-600 dark:text-slate-400"
-              )}
-            >
-              Schedule upcoming
-            </button>
-            <button
-              type="button"
-              onClick={() => setCreateMode("live")}
-              className={cn(
-                "flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                createMode === "live"
-                  ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
-                  : "text-slate-600 dark:text-slate-400"
-              )}
-            >
-              Start live now
-            </button>
-          </div>
+          {sessionSignupsEnabled && (
+            <div className="inline-flex w-full rounded-xl bg-slate-100 dark:bg-slate-800/90 p-1">
+              <button
+                type="button"
+                onClick={() => setCreateMode("upcoming")}
+                className={cn(
+                  "flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                  createMode === "upcoming"
+                    ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                    : "text-slate-600 dark:text-slate-400"
+                )}
+              >
+                Schedule upcoming
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateMode("live")}
+                className={cn(
+                  "flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                  createMode === "live"
+                    ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                    : "text-slate-600 dark:text-slate-400"
+                )}
+              >
+                Start live now
+              </button>
+            </div>
+          )}
 
           <div className="space-y-3">
             <Select
@@ -1231,7 +1414,7 @@ export function SessionsPage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className={cn("grid grid-cols-1 gap-3", sessionSignupsEnabled && "sm:grid-cols-2")}>
             <Input
               label={`Initial courts (0–${maxCourts})`}
               name="initial_courts"
@@ -1242,19 +1425,21 @@ export function SessionsPage() {
               onChange={(e) => setInitialCourts(e.target.value)}
               required
             />
-            <Input
-              label="Max players (optional)"
-              name="max_players"
-              type="number"
-              min={1}
-              max={500}
-              placeholder="Unlimited"
-              value={maxPlayers}
-              onChange={(e) => setMaxPlayers(e.target.value)}
-            />
+            {sessionSignupsEnabled && (
+              <Input
+                label="Max players (optional)"
+                name="max_players"
+                type="number"
+                min={1}
+                max={500}
+                placeholder="Unlimited"
+                value={maxPlayers}
+                onChange={(e) => setMaxPlayers(e.target.value)}
+              />
+            )}
           </div>
 
-          {monzoPaymentsEnabled && (
+          {paymentsEnabled && (
             <Input
               label="Session price (£ GBP)"
               name="session_price"
@@ -1262,33 +1447,39 @@ export function SessionsPage() {
               min={0}
               max={9999.99}
               step="0.01"
-              placeholder="0.00 (Free)"
+              placeholder={monzoPaymentsEnabled ? "0.00 (Free)" : "Optional"}
               value={sessionPrice}
               onChange={(e) => setSessionPrice(e.target.value)}
               hint={
                 settings?.default_session_price
                   ? `Pre-filled from club default (${formatGbp(settings.default_session_price)}). Set to 0 for a free session.`
-                  : "Signed-up members will receive a clickable Monzo.me link for this amount."
+                  : monzoPaymentsEnabled
+                    ? "Signed-up members will receive a Monzo.me link for this amount."
+                    : "Optional fee shown on the session card and Payments tab."
               }
             />
           )}
 
-          <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={signupOpen}
-              onChange={(e) => setSignupOpen(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
-            />
-            <span>Allow club members to sign up</span>
-          </label>
+          {sessionSignupsEnabled && (
+            <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={signupOpen}
+                onChange={(e) => setSignupOpen(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
+              />
+              <span>Allow club members to sign up</span>
+            </label>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" loading={createMutation.isPending}>
-              {createMode === "upcoming" ? "Schedule session" : "Start session"}
+              {sessionSignupsEnabled && createMode === "upcoming"
+                ? "Schedule session"
+                : "Start session"}
             </Button>
           </div>
         </form>
@@ -1360,41 +1551,47 @@ export function SessionsPage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
-              label="Max players (optional)"
-              name="edit_max_players"
-              type="number"
-              min={1}
-              max={500}
-              placeholder="Unlimited"
-              value={editMaxPlayers}
-              onChange={(e) => setEditMaxPlayers(e.target.value)}
-            />
-            {(monzoPaymentsEnabled || editingSession?.price != null) && (
-              <Input
-                label="Session price (£ GBP)"
-                name="edit_session_price"
-                type="number"
-                min={0}
-                max={9999.99}
-                step="0.01"
-                placeholder="Free"
-                value={editPrice}
-                onChange={(e) => setEditPrice(e.target.value)}
-              />
-            )}
-          </div>
+          {(sessionSignupsEnabled || paymentsEnabled || editingSession?.price != null) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {sessionSignupsEnabled && (
+                <Input
+                  label="Max players (optional)"
+                  name="edit_max_players"
+                  type="number"
+                  min={1}
+                  max={500}
+                  placeholder="Unlimited"
+                  value={editMaxPlayers}
+                  onChange={(e) => setEditMaxPlayers(e.target.value)}
+                />
+              )}
+              {(paymentsEnabled || editingSession?.price != null) && (
+                <Input
+                  label="Session price (£ GBP)"
+                  name="edit_session_price"
+                  type="number"
+                  min={0}
+                  max={9999.99}
+                  step="0.01"
+                  placeholder="Free"
+                  value={editPrice}
+                  onChange={(e) => setEditPrice(e.target.value)}
+                />
+              )}
+            </div>
+          )}
 
-          <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={editSignupOpen}
-              onChange={(e) => setEditSignupOpen(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
-            />
-            <span>Allow club members to sign up</span>
-          </label>
+          {sessionSignupsEnabled && (
+            <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2.5 text-sm text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={editSignupOpen}
+                onChange={(e) => setEditSignupOpen(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-600"
+              />
+              <span>Allow club members to sign up</span>
+            </label>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setEditingSession(null)}>

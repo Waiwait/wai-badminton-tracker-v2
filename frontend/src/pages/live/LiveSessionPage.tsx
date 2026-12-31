@@ -245,9 +245,10 @@ export function LiveSessionPage() {
   const isClubMember = Boolean(isAdmin || state.is_club_member);
   const hasLinkedPlayer = Boolean(state.has_linked_player);
   const sessionStatus = session.status ?? (session.active ? "live" : "past");
-  const isSignupOpen = session.signup_open ?? true;
+  const signupsEnabled = Boolean(session.session_signups_enabled);
+  const isSignupOpen = signupsEnabled && (session.signup_open ?? true);
   const isSignedUp = Boolean(session.is_signed_up);
-  const playerCount = session.player_count ?? state.waiting_players.length;
+  const playerCount = session.player_count ?? state.waiting_players.length + state.paused_players.length;
   const isFull = session.max_players != null && playerCount >= session.max_players;
   const formattedStartTime = session.start_time ? session.start_time.slice(0, 5) : null;
   const formattedPrice =
@@ -380,7 +381,7 @@ export function LiveSessionPage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {isClubMember && hasLinkedPlayer && (
+              {signupsEnabled && isClubMember && hasLinkedPlayer && (
                 <>
                   {isSignedUp ? (
                     <Button
@@ -738,29 +739,48 @@ export function LiveSessionPage() {
                 mobileTab !== "players" && "hidden lg:block"
               )}
             >
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                {sessionStatus === "upcoming"
-                  ? `Signed-up roster (${state.waiting_players.length})`
-                  : `Waiting players (${state.waiting_players.length})`}
-              </h2>
-              {state.waiting_players.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {sessionStatus === "upcoming"
-                    ? "No players have signed up yet."
-                    : "No players waiting right now."}
-                </p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {state.waiting_players.map((p) => (
-                    <span
-                      key={p.player_session_id}
-                      className="rounded-xl bg-slate-50 dark:bg-slate-900/75 border border-slate-100 dark:border-slate-800 px-3 py-1.5"
-                    >
-                      <PlayerChip name={p.name} gender={p.gender} compact />
-                    </span>
-                  ))}
-                </div>
-              )}
+              {(() => {
+                const upcomingRoster = session.signed_up_players ?? [];
+                const displayPlayers =
+                  sessionStatus === "upcoming"
+                    ? upcomingRoster.map((p) => ({
+                        key: p.player_id,
+                        name: p.name,
+                        gender: p.gender,
+                      }))
+                    : state.waiting_players.map((p) => ({
+                        key: p.player_session_id,
+                        name: p.name,
+                        gender: p.gender,
+                      }));
+                return (
+                  <>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {sessionStatus === "upcoming"
+                        ? `Signed-up roster (${displayPlayers.length})`
+                        : `Waiting players (${displayPlayers.length})`}
+                    </h2>
+                    {displayPlayers.length === 0 ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {sessionStatus === "upcoming"
+                          ? "No players have signed up yet."
+                          : "No players waiting right now."}
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {displayPlayers.map((p) => (
+                          <span
+                            key={p.key}
+                            className="rounded-xl bg-slate-50 dark:bg-slate-900/75 border border-slate-100 dark:border-slate-800 px-3 py-1.5"
+                          >
+                            <PlayerChip name={p.name} gender={p.gender} compact />
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </section>
           )}
         </div>

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/context/AuthContext";
 import { GlobalAdminPage } from "@/pages/admin/GlobalAdminPage";
 import { AuthPage } from "@/pages/auth/AuthPage";
+import { InvitePage } from "@/pages/auth/InvitePage";
 import { OnboardingPage } from "@/pages/auth/OnboardingPage";
 import { VerifyMagicLinkPage } from "@/pages/auth/VerifyMagicLinkPage";
 import { ConsoleLayout } from "@/pages/console/ConsoleLayout";
@@ -55,7 +56,9 @@ function HomeRedirect() {
   const { user, isLoading, adminClubs, approvedClubs, isSuperadmin } = useAuth();
   if (isLoading) return <FullPageLoader />;
   if (!user) return <Navigate to="/login" replace />;
-  const firstClub = adminClubs[0] ?? approvedClubs[0];
+  const firstClub =
+    adminClubs.find((m) => !m.club.is_admin_club) ??
+    approvedClubs.find((m) => !m.club.is_admin_club);
   if (firstClub) {
     return <Navigate to={`/c/${firstClub.club.slug}/sessions`} replace />;
   }
@@ -68,6 +71,7 @@ export default function App() {
       <Route path="/" element={<HomeRedirect />} />
       <Route path="/login" element={<AuthPage />} />
       <Route path="/signup" element={<Navigate to="/login" replace />} />
+      <Route path="/invite/:token" element={<InvitePage />} />
       <Route path="/auth/verify" element={<VerifyMagicLinkPage />} />
 
       <Route

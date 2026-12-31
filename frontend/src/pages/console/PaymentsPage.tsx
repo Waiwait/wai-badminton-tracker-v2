@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
-import { useParams } from "react-router-dom";
+import { Check, ChevronLeft, ChevronRight, CreditCard, Settings } from "lucide-react";
+import { Link, useParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { getClubPayments, togglePayment } from "@/api/tracker";
@@ -9,6 +9,7 @@ import type { PaymentReport } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
+import { useAuth } from "@/context/AuthContext";
 import { cn, formatGbp } from "@/lib/utils";
 
 function formatMonthLabel(year: number, month: number): string {
@@ -28,6 +29,10 @@ export function PaymentsPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const queryClient = useQueryClient();
   const { notify } = useToast();
+  const { getMembership } = useAuth();
+
+  const membership = getMembership(slug);
+  const paymentsEnabled = Boolean(membership?.club.payments_enabled);
 
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
@@ -39,6 +44,7 @@ export function PaymentsPage() {
   const { data: report, isLoading } = useQuery({
     queryKey,
     queryFn: () => getClubPayments(slug, { year, month, unpaidOnly }),
+    enabled: paymentsEnabled,
   });
 
   const toggleMutation = useMutation({
@@ -100,6 +106,31 @@ export function PaymentsPage() {
     } else {
       setMonth((m) => m + 1);
     }
+  }
+
+  if (!paymentsEnabled) {
+    return (
+      <div className="mx-auto max-w-md rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-6 text-center space-y-4 shadow-xs">
+        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+          <CreditCard className="h-5 w-5" />
+        </div>
+        <div className="space-y-1">
+          <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            Session payments are turned off
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Turn on Future sessions &amp; sign-ups and Session payments in Club Settings to track
+            attendance fees here.
+          </p>
+        </div>
+        <Link to={`/c/${slug}/settings`} className="block">
+          <Button className="w-full">
+            <Settings className="h-4 w-4" />
+            Open Club Settings
+          </Button>
+        </Link>
+      </div>
+    );
   }
 
   const totalUnpaid = (report?.players ?? []).reduce((sum, p) => sum + p.unpaid_sessions, 0);

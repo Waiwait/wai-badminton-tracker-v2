@@ -921,6 +921,9 @@ describe("Session member sign-up and upcoming/past filtering", () => {
                     slug: "london-smash",
                     max_courts: 4,
                     timezone: "Europe/London",
+                    session_signups_enabled: true,
+                    payments_enabled: false,
+                    monzo_payments_enabled: false,
                   },
                   linked_player: { id: 7, name: "Alice", verified: true },
                 },
@@ -951,6 +954,9 @@ describe("Session member sign-up and upcoming/past filtering", () => {
         active: false,
         status: "upcoming",
         signup_open: true,
+        session_signups_enabled: true,
+        payments_enabled: false,
+        club_payments_enabled: false,
         max_players: 16,
         max_courts: 4,
         player_count: signedUp ? 2 : 1,
@@ -974,6 +980,9 @@ describe("Session member sign-up and upcoming/past filtering", () => {
         active: false,
         status: "past",
         signup_open: true,
+        session_signups_enabled: true,
+        payments_enabled: false,
+        club_payments_enabled: false,
         max_players: null,
         max_courts: 4,
         player_count: 8,
@@ -981,21 +990,43 @@ describe("Session member sign-up and upcoming/past filtering", () => {
         signed_up_players: [],
       };
 
-      if (url.endsWith("/api/tracker/clubs/london-smash/sessions?scope=upcoming")) {
+      if (url.includes("/api/tracker/clubs/london-smash/sessions") && url.includes("scope=upcoming")) {
         return Promise.resolve(
-          new Response(JSON.stringify([fridaySession]), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: [fridaySession],
+              total: 1,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
 
-      if (url.endsWith("/api/tracker/clubs/london-smash/sessions?scope=past")) {
+      if (url.includes("/api/tracker/clubs/london-smash/sessions") && url.includes("scope=past")) {
         return Promise.resolve(
-          new Response(JSON.stringify([pastSession]), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: [pastSession],
+              total: 1,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
 
@@ -1040,6 +1071,9 @@ describe("Session member sign-up and upcoming/past filtering", () => {
 
     // Regular approved member lands directly on club sessions page
     expect(await screen.findByText("Friday Hall")).toBeInTheDocument();
+    // Interactive roster box is collapsed by default; clicking expands the player list
+    expect(screen.queryByText("Bob")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /toggle signed-up players \(1\/16\)/i }));
     expect(screen.getByText("Bob")).toBeInTheDocument();
     // Admin-only actions and nav links are hidden
     expect(screen.queryByRole("button", { name: /schedule session/i })).not.toBeInTheDocument();
@@ -1048,7 +1082,7 @@ describe("Session member sign-up and upcoming/past filtering", () => {
     // Sign up for Friday session
     fireEvent.click(screen.getByRole("button", { name: /^sign up$/i }));
     expect(await screen.findByRole("button", { name: /cancel sign-up/i })).toBeInTheDocument();
-    expect(screen.getByText("Session roster (2 / 16)")).toBeInTheDocument();
+    expect(screen.getByText("2/16")).toBeInTheDocument();
     expect(fetchSpy).toHaveBeenCalledWith(
       "/api/tracker/sessions/22222222-2222-2222-2222-222222222222/signup",
       expect.objectContaining({ method: "POST" })
@@ -1057,7 +1091,7 @@ describe("Session member sign-up and upcoming/past filtering", () => {
     // Cancel sign-up
     fireEvent.click(screen.getByRole("button", { name: /cancel sign-up/i }));
     expect(await screen.findByRole("button", { name: /^sign up$/i })).toBeInTheDocument();
-    expect(screen.getByText("Session roster (1 / 16)")).toBeInTheDocument();
+    expect(screen.getByText("1/16")).toBeInTheDocument();
 
     // Switch filter tab to Past sessions
     fireEvent.click(screen.getByRole("tab", { name: "Past" }));
@@ -1100,6 +1134,9 @@ describe("Session member sign-up and upcoming/past filtering", () => {
                     slug: "london-smash",
                     max_courts: 4,
                     timezone: "Europe/London",
+                    session_signups_enabled: true,
+                    payments_enabled: false,
+                    monzo_payments_enabled: false,
                   },
                   linked_player: { id: 1, name: "Wai", verified: true },
                 },
@@ -1134,6 +1171,9 @@ describe("Session member sign-up and upcoming/past filtering", () => {
               slug: "london-smash",
               max_courts: 4,
               timezone: "Europe/London",
+              session_signups_enabled: true,
+              payments_enabled: false,
+              monzo_payments_enabled: false,
               games_played_weight: 25,
               fairness_weight: 10,
               played_with_weight: 7,
@@ -1147,10 +1187,21 @@ describe("Session member sign-up and upcoming/past filtering", () => {
       }
       if (url.includes("/api/tracker/clubs/london-smash/sessions") && method === "GET") {
         return Promise.resolve(
-          new Response(JSON.stringify(sessionsStore), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: sessionsStore,
+              total: sessionsStore.length,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (url.endsWith("/api/tracker/clubs/london-smash/sessions") && method === "POST") {
@@ -1166,6 +1217,9 @@ describe("Session member sign-up and upcoming/past filtering", () => {
           active: false,
           status: "upcoming",
           signup_open: true,
+          session_signups_enabled: true,
+          payments_enabled: false,
+          club_payments_enabled: false,
           max_players: 20,
           max_courts: 4,
           player_count: 0,
@@ -1693,10 +1747,21 @@ describe("Session location dropdown, delete session, and club venue settings", (
       }
       if (url.includes("/api/tracker/clubs/london-smash/sessions") && method === "GET") {
         return Promise.resolve(
-          new Response(JSON.stringify(sessionsState), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: sessionsState,
+              total: sessionsState.length,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (
@@ -1837,7 +1902,7 @@ describe("Session location dropdown, delete session, and club venue settings", (
 });
 
 describe("Monzo.me session payments and webhook settings", () => {
-  it("allows enabling Monzo.me payments in Club Settings and registering a Monzo webhook", async () => {
+  it("allows enabling cascading sign-ups, payments, and Monzo.me in Club Settings and registering a webhook", async () => {
     let savedPatch: Record<string, unknown> | null = null;
     let registerBody: Record<string, unknown> | null = null;
     let settingsState: Record<string, unknown> = {
@@ -1853,6 +1918,8 @@ describe("Monzo.me session payments and webhook settings", () => {
       played_against_weight: 4,
       gender_weight: 2,
       skill_difference_weight: 3,
+      session_signups_enabled: false,
+      payments_enabled: false,
       monzo_payments_enabled: false,
       monzo_username: "",
       default_session_price: null,
@@ -1887,6 +1954,9 @@ describe("Monzo.me session payments and webhook settings", () => {
                     slug: "london-smash",
                     max_courts: 4,
                     timezone: "Europe/London",
+                    session_signups_enabled: Boolean(settingsState.session_signups_enabled),
+                    payments_enabled: Boolean(settingsState.payments_enabled),
+                    monzo_payments_enabled: Boolean(settingsState.monzo_payments_enabled),
                   },
                   linked_player: null,
                 },
@@ -1962,14 +2032,24 @@ describe("Monzo.me session payments and webhook settings", () => {
     });
 
     renderApp(["/c/london-smash/settings"]);
-    expect(await screen.findByText("Monzo.me session payments")).toBeInTheDocument();
+    expect(await screen.findByText("Sign-ups & payments")).toBeInTheDocument();
 
+    // Payments nav link is hidden while payments_enabled is off
+    expect(screen.queryByRole("link", { name: /^payments$/i })).not.toBeInTheDocument();
+
+    // Payments toggle is disabled until sign-ups is enabled
+    const paymentsCheckbox = screen.getByLabelText("Enable payments") as HTMLInputElement;
+    expect(paymentsCheckbox).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText("Enable sign-ups"));
+    expect(paymentsCheckbox).not.toBeDisabled();
+    fireEvent.click(paymentsCheckbox);
+    fireEvent.change(screen.getByLabelText("Default session price (£ GBP)"), {
+      target: { value: "8.50" },
+    });
     fireEvent.click(screen.getByLabelText("Enable Monzo payments"));
     fireEvent.change(screen.getByLabelText("Monzo.me username"), {
       target: { value: "londonsmash" },
-    });
-    fireEvent.change(screen.getByLabelText("Default session price (£ GBP)"), {
-      target: { value: "8.50" },
     });
     fireEvent.click(screen.getByRole("button", { name: /save changes/i }));
 
@@ -1980,6 +2060,8 @@ describe("Monzo.me session payments and webhook settings", () => {
     ).toBeInTheDocument();
     expect(savedPatch).toEqual(
       expect.objectContaining({
+        session_signups_enabled: true,
+        payments_enabled: true,
         monzo_payments_enabled: true,
         monzo_username: "londonsmash",
         default_session_price: "8.50",
@@ -2016,6 +2098,9 @@ describe("Monzo.me session payments and webhook settings", () => {
       active: false,
       status: "upcoming",
       signup_open: true,
+      session_signups_enabled: true,
+      payments_enabled: true,
+      club_payments_enabled: true,
       max_players: 16,
       price: "8.50",
       monzo_payments_enabled: true,
@@ -2075,6 +2160,9 @@ describe("Monzo.me session payments and webhook settings", () => {
                     slug: "london-smash",
                     max_courts: 4,
                     timezone: "Europe/London",
+                    session_signups_enabled: true,
+                    payments_enabled: true,
+                    monzo_payments_enabled: true,
                   },
                   linked_player: { id: 7, name: "Alice", verified: true },
                 },
@@ -2116,6 +2204,8 @@ describe("Monzo.me session payments and webhook settings", () => {
               played_against_weight: 4,
               gender_weight: 2,
               skill_difference_weight: 3,
+              session_signups_enabled: true,
+              payments_enabled: true,
               monzo_payments_enabled: true,
               monzo_username: "londonsmash",
               default_session_price: "8.50",
@@ -2126,10 +2216,21 @@ describe("Monzo.me session payments and webhook settings", () => {
       }
       if (url.includes("/api/tracker/clubs/london-smash/sessions") && method === "GET") {
         return Promise.resolve(
-          new Response(JSON.stringify([makeSession()]), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: [makeSession()],
+              total: 1,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (url.endsWith("/api/tracker/clubs/london-smash/sessions") && method === "POST") {
@@ -2158,6 +2259,8 @@ describe("Monzo.me session payments and webhook settings", () => {
 
     renderApp(["/c/london-smash/sessions"]);
     expect(await screen.findByText("£8.50")).toBeInTheDocument();
+    // Payments tab is visible in ConsoleLayout when payments_enabled is true
+    expect(screen.getAllByRole("link", { name: /payments/i }).length).toBeGreaterThanOrEqual(1);
 
     // Opening Schedule session pre-fills default price £8.50
     fireEvent.click(screen.getByRole("button", { name: /schedule session/i }));
@@ -2194,4 +2297,421 @@ describe("Monzo.me session payments and webhook settings", () => {
     expect(screen.queryByRole("link", { name: /pay £8\.50 via monzo\.me/i })).not.toBeInTheDocument();
   });
 });
+
+describe("Copy improvements, invite-only signup, pause-only live panel, and session pagination", () => {
+  it("omits passwordless wording on /login, reminds users to check spam, and guides player strength on RosterPage", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 }));
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/auth-config")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ google_enabled: true, email_enabled: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/email/request")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: "sent" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    const { unmount } = renderApp(["/login"]);
+    expect(await screen.findByText("Sign in to Wai Badminton")).toBeInTheDocument();
+    expect(screen.queryByText(/passwordless/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no password/i)).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "member@club.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /send sign-in link & code/i }));
+
+    expect(await screen.findByText(/check your spam or junk folder/i)).toBeInTheDocument();
+    unmount();
+
+    // Roster page Add Player modal shows strength scale guidance (10, 25–30, 45–50)
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "owner@smash.com",
+              display_name: "Wai",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
+              memberships: [
+                {
+                  id: 10,
+                  role: "owner",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                    session_signups_enabled: false,
+                    payments_enabled: false,
+                    monzo_payments_enabled: false,
+                  },
+                  linked_player: null,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/players") || url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/roster"]);
+    fireEvent.click(await screen.findByRole("button", { name: /^add player$/i }));
+    expect(await screen.findByText("10")).toBeInTheDocument();
+    expect(screen.getByText("Beginner")).toBeInTheDocument();
+    expect(screen.getByText("25–30")).toBeInTheDocument();
+    expect(screen.getByText("Club average")).toBeInTheDocument();
+    expect(screen.getByText("45–50")).toBeInTheDocument();
+    expect(screen.getByText("Best player")).toBeInTheDocument();
+  });
+
+  it("handles invite-only signup on /invite/:token and sends invite_token with email request", async () => {
+    let emailRequestBody: Record<string, unknown> | null = null;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 }));
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/auth-config")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ google_enabled: true, email_enabled: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/accounts/invites/tok-east-123")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              club_name: "East Smash",
+              club_slug: "east-smash",
+              is_admin_club: false,
+              grants_club_creator: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/email/request")) {
+        emailRequestBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: "sent" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/invite/tok-east-123"]);
+    expect(await screen.findByText("Join East Smash")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "newplayer@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /send sign-in link & code/i }));
+
+    expect(await screen.findByText(/check your spam or junk folder/i)).toBeInTheDocument();
+    expect(emailRequestBody).toEqual({
+      email: "newplayer@example.com",
+      invite_token: "tok-east-123",
+    });
+  });
+
+  it("keeps pause/resume controls only on the live session dashboard (no remove button)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "owner@smash.com",
+              display_name: "Wai",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
+              memberships: [
+                {
+                  id: 10,
+                  role: "owner",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                    session_signups_enabled: true,
+                    payments_enabled: false,
+                    monzo_payments_enabled: false,
+                  },
+                  linked_player: null,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/api/tracker/sessions/99999999-9999-9999-9999-999999999999/state")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              session: {
+                id: 99,
+                uuid: "99999999-9999-9999-9999-999999999999",
+                club_slug: "london-smash",
+                club_name: "London Smash",
+                date: "2026-12-31",
+                start_time: "19:00:00",
+                venue: "Main Hall",
+                active: true,
+                status: "live",
+                signup_open: true,
+                session_signups_enabled: true,
+                payments_enabled: false,
+                club_payments_enabled: false,
+                max_players: 18,
+                max_courts: 4,
+                player_count: 2,
+                is_signed_up: false,
+                signed_up_players: [
+                  { player_id: 1, name: "Alice", gender: "F" },
+                  { player_id: 2, name: "Bob", gender: "M" },
+                ],
+              },
+              is_admin: true,
+              is_club_member: true,
+              has_linked_player: false,
+              courts: [],
+              upcoming_matches: [],
+              waiting_players: [
+                {
+                  player_session_id: 101,
+                  player_id: 1,
+                  name: "Alice",
+                  gender: "F",
+                  mu: "25.00",
+                  games_played: 1,
+                  games_skipped: 0,
+                  pause: false,
+                },
+              ],
+              paused_players: [
+                {
+                  player_session_id: 102,
+                  player_id: 2,
+                  name: "Bob",
+                  gender: "M",
+                  mu: "25.00",
+                  games_played: 0,
+                  games_skipped: 0,
+                  pause: true,
+                },
+              ],
+              pairs: [],
+              history: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/s/99999999-9999-9999-9999-999999999999"]);
+    expect(await screen.findByRole("button", { name: "Pause Alice" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^resume$/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /remove alice/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /remove bob/i })).not.toBeInTheDocument();
+  });
+
+  it("renders an interactive 18/18 expandable roster box and paginates sessions", async () => {
+    const eighteenPlayers = Array.from({ length: 18 }, (_, i) => ({
+      player_id: i + 1,
+      name: `Player ${i + 1}`,
+      gender: i % 2 === 0 ? "M" : "F",
+    }));
+
+    const page1Session = {
+      id: 101,
+      uuid: "11111111-1111-1111-1111-111111111111",
+      club_slug: "london-smash",
+      club_name: "London Smash",
+      date: "2027-01-08",
+      start_time: "19:00:00",
+      venue: "Full Hall Page 1",
+      active: false,
+      status: "upcoming",
+      signup_open: true,
+      session_signups_enabled: true,
+      payments_enabled: false,
+      club_payments_enabled: false,
+      max_players: 18,
+      max_courts: 4,
+      player_count: 18,
+      is_signed_up: false,
+      signed_up_players: eighteenPlayers,
+    };
+
+    const page2Session = {
+      ...page1Session,
+      id: 102,
+      uuid: "22222222-2222-2222-2222-222222222222",
+      date: "2027-01-15",
+      venue: "Hall Page 2",
+      player_count: 2,
+      signed_up_players: eighteenPlayers.slice(0, 2),
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 20,
+              email: "alice@smash.com",
+              display_name: "Alice",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: false,
+              memberships: [
+                {
+                  id: 99,
+                  role: "member",
+                  status: "approved",
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                    session_signups_enabled: true,
+                    payments_enabled: false,
+                    monzo_payments_enabled: false,
+                  },
+                  linked_player: { id: 1, name: "Player 1", verified: true },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.endsWith("/api/accounts/csrf")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ csrfToken: "test-csrf" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes("/api/tracker/clubs/london-smash/sessions")) {
+        const isPage2 = url.includes("page=2");
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [isPage2 ? page2Session : page1Session],
+              total: 12,
+              page: isPage2 ? 2 : 1,
+              page_size: 10,
+              total_pages: 2,
+              has_next: !isPage2,
+              has_previous: isPage2,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/sessions"]);
+    expect(await screen.findByText("Full Hall Page 1")).toBeInTheDocument();
+    expect(screen.getByText("18/18")).toBeInTheDocument();
+    // Players stay hidden until the interactive box is clicked
+    expect(screen.queryByText("Player 18")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /toggle signed-up players \(18\/18\)/i }));
+    expect(screen.getByText("Player 1")).toBeInTheDocument();
+    expect(screen.getByText("Player 18")).toBeInTheDocument();
+
+    // Pagination Next -> loads Page 2
+    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    expect(await screen.findByText("Hall Page 2")).toBeInTheDocument();
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+
+    // Pagination Previous -> returns to Page 1
+    fireEvent.click(screen.getByRole("button", { name: /^previous$/i }));
+    expect(await screen.findByText("Full Hall Page 1")).toBeInTheDocument();
+  });
+});
+
 

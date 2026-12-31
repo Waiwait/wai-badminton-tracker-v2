@@ -27,10 +27,23 @@ export function VerifyMagicLinkPage() {
     verifyEmailLogin({ token })
       .then((account) => {
         setUser(account);
-        const firstAdmin = account.memberships.find(
-          (m) => m.status === "approved" && (m.role === "owner" || m.role === "admin")
+        if (account.invited_club_slug) {
+          const invitedMembership = account.memberships.find(
+            (m) => m.club.slug === account.invited_club_slug
+          );
+          if (invitedMembership?.club.is_admin_club) {
+            navigate("/onboarding", { replace: true });
+            return;
+          }
+          navigate(`/c/${account.invited_club_slug}/sessions`, { replace: true });
+          return;
+        }
+        const regularApproved = account.memberships.filter(
+          (m) => m.status === "approved" && !m.club.is_admin_club
         );
-        navigate(firstAdmin ? `/c/${firstAdmin.club.slug}/sessions` : "/onboarding", {
+        const firstAdmin = regularApproved.find((m) => m.role === "owner" || m.role === "admin");
+        const firstClub = firstAdmin ?? regularApproved[0];
+        navigate(firstClub ? `/c/${firstClub.club.slug}/sessions` : "/onboarding", {
           replace: true,
         });
       })

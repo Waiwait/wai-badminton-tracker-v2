@@ -321,11 +321,29 @@ def test_club_payments_report_toggle_and_isolation(client):
 
     alice = Player.objects.create(club=club_a, name="Alice")
     bob = Player.objects.create(club=club_a, name="Bob")
-    s1 = Session.objects.create(club=club_a, date=date(2026, 12, 10), active=True)
+    s1 = Session.objects.create(
+        club=club_a, date=date(2026, 12, 10), active=True, payments_enabled=True
+    )
     ps_alice = PlayerSession.objects.create(session=s1, player=alice, games_played=3, paid=False)
     PlayerSession.objects.create(session=s1, player=bob, games_played=2, paid=True)
 
     client.force_login(owner_a)
+
+    # Payments endpoints are locked (403) while club.payments_enabled is False
+    assert (
+        client.get("/api/tracker/clubs/club-a/payments?year=2026&month=12").status_code == 403
+    )
+    assert (
+        client.post(f"/api/tracker/clubs/club-a/payments/{ps_alice.id}/toggle").status_code == 403
+    )
+
+    # Enable sign-ups + payments on both clubs
+    club_a.session_signups_enabled = True
+    club_a.payments_enabled = True
+    club_a.save(update_fields=["session_signups_enabled", "payments_enabled"])
+    club_b.session_signups_enabled = True
+    club_b.payments_enabled = True
+    club_b.save(update_fields=["session_signups_enabled", "payments_enabled"])
 
     report = client.get("/api/tracker/clubs/club-a/payments?year=2026&month=12").json()
     assert len(report["sessions"]) == 1
@@ -451,6 +469,8 @@ def test_delete_session_cascades_and_enforces_permissions(client):
     from tracker.models import Court, Match, UpcomingMatch
 
     club_a, owner_a = _setup_club_with_owner("club-a", "a@test.com")
+    club_a.session_signups_enabled = True
+    club_a.save(update_fields=["session_signups_enabled"])
     _, owner_b = _setup_club_with_owner("club-b", "b@test.com")
 
     member_a = Account.objects.create_user(email="member@test.com", password="StrongPassword123!")
@@ -483,6 +503,9 @@ def test_delete_session_cascades_and_enforces_permissions(client):
         f"/api/tracker/sessions/{active_uuid}/players",
         {"player_ids": [p.id for p in players]},
     )
+    # Non-payment session auto-marks added players as paid=True
+    assert PlayerSession.objects.filter(session__uuid=active_uuid, paid=True).count() == 4
+
     client.post(f"/api/tracker/sessions/{active_uuid}/queue/0/generate")
     court_id = client.get(f"/api/tracker/sessions/{active_uuid}/state").json()["courts"][0]["id"]
     match_id = post_json(
@@ -496,8 +519,8 @@ def test_delete_session_cascades_and_enforces_permissions(client):
         {"team1_score": 21, "team2_score": 18},
     )
 
-    # Session list includes accurate player_count and match_count
-    listed = client.get("/api/tracker/clubs/club-a/sessions").json()
+    # Session list includes accurate player_count and match_count in paginated items
+    listed = client.get("/api/tracker/clubs/club-a/sessions").json()["items"]
     by_uuid = {row["uuid"]: row for row in listed}
     assert by_uuid[active_uuid]["player_count"] == 4
     assert by_uuid[active_uuid]["match_count"] == 1
@@ -649,6 +672,21 @@ def test_session_upcoming_past_filtering_and_member_visibility(client):
     today = get_club_today(club)
     client.force_login(owner)
 
+    # Scheduling an inactive/upcoming session is blocked until session_signups_enabled is True
+    blocked_schedule = post_json(
+        client,
+        "/api/tracker/clubs/smash/sessions",
+        {
+            "venue": "Blocked Hall",
+            "session_date": (today + timedelta(days=2)).isoformat(),
+            "active": False,
+        },
+    )
+    assert blocked_schedule.status_code == 400
+
+    club.session_signups_enabled = True
+    club.save(update_fields=["session_signups_enabled"])
+
     # Past session from yesterday
     yesterday_resp = post_json(
         client,
@@ -732,21 +770,21 @@ def test_session_upcoming_past_filtering_and_member_visibility(client):
     client.force_login(approved_member)
     upcoming = client.get("/api/tracker/clubs/smash/sessions?scope=upcoming")
     assert upcoming.status_code == 200
-    assert [s["venue"] for s in upcoming.json()] == [
+    assert [s["venue"] for s in upcoming.json()["items"]] == [
         "Live Hall",
         "This Friday Hall",
         "Next Friday Hall",
     ]
-    assert [s["status"] for s in upcoming.json()] == ["live", "upcoming", "upcoming"]
+    assert [s["status"] for s in upcoming.json()["items"]] == ["live", "upcoming", "upcoming"]
 
     past = client.get("/api/tracker/clubs/smash/sessions?scope=past")
     assert past.status_code == 200
-    assert [s["venue"] for s in past.json()] == ["Morning Ended", "Yesterday Hall"]
-    assert [s["status"] for s in past.json()] == ["past", "past"]
+    assert [s["venue"] for s in past.json()["items"]] == ["Morning Ended", "Yesterday Hall"]
+    assert [s["status"] for s in past.json()["items"]] == ["past", "past"]
 
     all_sessions = client.get("/api/tracker/clubs/smash/sessions?scope=all")
     assert all_sessions.status_code == 200
-    assert len(all_sessions.json()) == 5
+    assert len(all_sessions.json()["items"]) == 5
 
     # Regular member cannot create or edit sessions
     assert (
@@ -769,6 +807,8 @@ def test_member_session_signup_puts_player_on_roster_capacity_and_cancel(client)
     from tracker.services import get_club_today
 
     club, owner = _setup_club_with_owner("smash", "owner@smash.com")
+    club.session_signups_enabled = True
+    club.save(update_fields=["session_signups_enabled"])
     today = get_club_today(club)
 
     alice_account = Account.objects.create_user(
@@ -820,7 +860,7 @@ def test_member_session_signup_puts_player_on_roster_capacity_and_cancel(client)
     unlinked_resp = client.post(f"/api/tracker/sessions/{session_uuid}/signup")
     assert unlinked_resp.status_code == 400
 
-    # Alice signs up -> automatically placed on session roster (PlayerSession) & live waiting list
+    # Alice signs up -> placed on session roster (PlayerSession) starting PAUSED until check-in
     client.force_login(alice_account)
     signup_alice = client.post(f"/api/tracker/sessions/{session_uuid}/signup")
     assert signup_alice.status_code == 201
@@ -829,14 +869,18 @@ def test_member_session_signup_puts_player_on_roster_capacity_and_cancel(client)
     assert body["player_count"] == 1
     assert [p["name"] for p in body["signed_up_players"]] == ["Alice"]
 
-    assert PlayerSession.objects.filter(session__uuid=session_uuid, player=alice).exists()
+    alice_ps = PlayerSession.objects.get(session__uuid=session_uuid, player=alice)
+    assert alice_ps.pause is True
+    assert alice_ps.paid is True  # Non-payment session auto-marks paid=True
 
-    # Live session state immediately shows Alice in waiting_players and exposes member state
+    # Live session state places signed-up player in paused_players (not waiting_players)
     state_alice = client.get(f"/api/tracker/sessions/{session_uuid}/state").json()
     assert state_alice["is_club_member"] is True
     assert state_alice["has_linked_player"] is True
     assert state_alice["session"]["is_signed_up"] is True
-    assert [p["name"] for p in state_alice["waiting_players"]] == ["Alice"]
+    assert state_alice["waiting_players"] == []
+    assert [p["name"] for p in state_alice["paused_players"]] == ["Alice"]
+    assert [p["name"] for p in state_alice["session"]["signed_up_players"]] == ["Alice"]
 
     # Duplicate signup returns 409
     assert client.post(f"/api/tracker/sessions/{session_uuid}/signup").status_code == 409
@@ -1157,5 +1201,100 @@ def test_preview_and_remove_inactive_players_with_grace_period_and_membership_cl
         post_json(client, "/api/tracker/clubs/club-a/players/remove-inactive", {}).status_code
         == 403
     )
+
+
+@pytest.mark.django_db
+def test_session_pagination_and_past_roster_lazy_loading(client):
+    from datetime import timedelta
+
+    from tracker.services import get_club_today
+
+    club, _ = _setup_club_with_owner("paged", "owner@paged.com")
+    club.session_signups_enabled = True
+    club.save(update_fields=["session_signups_enabled"])
+    today = get_club_today(club)
+
+    member = Account.objects.create_user(email="member@paged.com", password=None)
+    ClubMembership.objects.create(
+        club=club,
+        account=member,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    alice = Player.objects.create(club=club, account=member, verified=True, name="Alice", gender="F")
+    bob = Player.objects.create(club=club, name="Bob", gender="M")
+
+    # Create 12 upcoming and 12 past sessions
+    for i in range(1, 13):
+        s_up = Session.objects.create(
+            club=club,
+            venue=f"Future Hall {i}",
+            date=today + timedelta(days=i),
+            active=False,
+            signup_open=True,
+            max_players=18,
+        )
+        PlayerSession.objects.create(session=s_up, player=alice, pause=True, paid=True)
+        PlayerSession.objects.create(session=s_up, player=bob, pause=True, paid=True)
+
+        s_past = Session.objects.create(
+            club=club,
+            venue=f"Past Hall {i}",
+            date=today - timedelta(days=i),
+            active=False,
+            signup_open=False,
+        )
+        PlayerSession.objects.create(session=s_past, player=alice, games_played=2, paid=True)
+        PlayerSession.objects.create(session=s_past, player=bob, games_played=2, paid=True)
+
+    client.force_login(member)
+
+    # Upcoming page 1 & page 2 with page_size=5
+    up_p1 = client.get("/api/tracker/clubs/paged/sessions?scope=upcoming&page=1&page_size=5")
+    assert up_p1.status_code == 200
+    d1 = up_p1.json()
+    assert d1["total"] == 12
+    assert d1["page"] == 1
+    assert d1["page_size"] == 5
+    assert d1["total_pages"] == 3
+    assert d1["has_previous"] is False
+    assert d1["has_next"] is True
+    assert len(d1["items"]) == 5
+    assert [s["venue"] for s in d1["items"]] == [f"Future Hall {i}" for i in range(1, 6)]
+    assert d1["items"][0]["player_count"] == 2
+    assert [p["name"] for p in d1["items"][0]["signed_up_players"]] == ["Alice", "Bob"]
+
+    up_p3 = client.get("/api/tracker/clubs/paged/sessions?scope=upcoming&page=3&page_size=5")
+    d3 = up_p3.json()
+    assert d3["page"] == 3
+    assert d3["has_previous"] is True
+    assert d3["has_next"] is False
+    assert len(d3["items"]) == 2
+    assert [s["venue"] for s in d3["items"]] == ["Future Hall 11", "Future Hall 12"]
+
+    # Past sessions omit full signed_up_players array for scalability, but keep count & is_signed_up
+    past_p1 = client.get("/api/tracker/clubs/paged/sessions?scope=past&page=1&page_size=10")
+    assert past_p1.status_code == 200
+    pd1 = past_p1.json()
+    assert pd1["total"] == 12
+    assert pd1["total_pages"] == 2
+    assert pd1["has_next"] is True
+    assert len(pd1["items"]) == 10
+    first_past = pd1["items"][0]
+    assert first_past["venue"] == "Past Hall 1"
+    assert first_past["player_count"] == 2
+    assert first_past["is_signed_up"] is True
+    assert first_past["signed_up_players"] == []
+
+    # On-demand roster endpoint returns full roster for that past session
+    roster_resp = client.get(f"/api/tracker/sessions/{first_past['uuid']}/roster")
+    assert roster_resp.status_code == 200
+    assert [p["name"] for p in roster_resp.json()] == ["Alice", "Bob"]
+
+    # Out-of-bounds page clamps cleanly to last page
+    clamped = client.get("/api/tracker/clubs/paged/sessions?scope=past&page=99&page_size=10").json()
+    assert clamped["page"] == 2
+    assert len(clamped["items"]) == 2
+
 
 
