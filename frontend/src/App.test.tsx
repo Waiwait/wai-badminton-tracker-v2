@@ -2030,8 +2030,8 @@ describe("Monzo.me session payments and webhook settings", () => {
             amount: "8.50",
             currency: "GBP",
             status: isPaid ? "paid" : "pending",
-            payment_reference: "BMT-7K4M9P",
-            monzo_me_url: isPaid ? null : "https://monzo.me/londonsmash/8.50?d=BMT-7K4M9P",
+            payment_reference: "BMT-S42P7-ALICE",
+            monzo_me_url: isPaid ? null : "https://monzo.me/londonsmash/8.50?d=BMT-S42P7-ALICE",
             payment_method: isPaid ? "manual" : "",
             paid_at: isPaid ? "2026-12-30T20:00:00Z" : null,
           }
@@ -2173,12 +2173,12 @@ describe("Monzo.me session payments and webhook settings", () => {
     expect(
       screen.getByText(/Payments may take a few moments to go through after you complete payment/i)
     ).toBeInTheDocument();
-    expect(screen.getByText("BMT-7K4M9P")).toBeInTheDocument();
+    expect(screen.getByText("BMT-S42P7-ALICE")).toBeInTheDocument();
     const monzoLinks = screen.getAllByRole("link", { name: /pay £8\.50 via monzo\.me/i });
     expect(monzoLinks.length).toBeGreaterThanOrEqual(1);
     expect(monzoLinks[0]).toHaveAttribute(
       "href",
-      "https://monzo.me/londonsmash/8.50?d=BMT-7K4M9P"
+      "https://monzo.me/londonsmash/8.50?d=BMT-S42P7-ALICE"
     );
 
     // Once marked paid on the payment system -> modal updates automatically on refresh
