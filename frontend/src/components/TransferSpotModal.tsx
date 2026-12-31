@@ -92,7 +92,7 @@ export function TransferSpotModal({
             Transfer your spot to <span className="font-semibold">{selected.name}</span>? You'll
             be removed from this session and they'll take your place
             {session?.viewer_payment?.status === "paid"
-              ? ", including your payment for it"
+              ? ", and your payment will be credited to them (if you rejoin later, you'll need to pay again)"
               : ""}
             .
           </p>

@@ -163,3 +163,105 @@ def test_raising_capacity_promotes_queue(client, setup):
     assert resp.status_code == 200
     assert PlayerSession.objects.filter(session=session, player=pc).exists()
     assert not SessionWaitlistEntry.objects.exists()
+
+
+@pytest.mark.django_db
+def test_paid_spot_transfer_persists_credit_for_recipient_not_original_payer(client):
+    from decimal import Decimal
+
+    from django.utils import timezone
+
+    from tracker.models import SessionPaymentCredit
+    from tracker.monzo import build_payment_reference
+
+    club = Club.objects.create(
+        name="PaidClub",
+        slug="paid-club",
+        max_courts=3,
+        session_signups_enabled=True,
+        payments_enabled=True,
+        monzo_payments_enabled=True,
+        monzo_username="paidclub",
+    )
+    owner = Account.objects.create_user(email="owner@paid.com", password="StrongPassword123!")
+    ClubMembership.objects.create(
+        club=club,
+        account=owner,
+        role=ClubMembership.Role.OWNER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    session = Session.objects.create(
+        club=club,
+        active=False,
+        max_players=4,
+        price=Decimal("8.00"),
+        payments_enabled=True,
+    )
+    pete_acct, pete = _member(club, "pete@paid.com", "Pete")
+    john_acct, john = _member(club, "john@paid.com", "John")
+
+    pete_ref = build_payment_reference(session.id, pete.id, pete.name)
+    john_ref = build_payment_reference(session.id, john.id, john.name)
+    paid_at = timezone.now()
+    PlayerSession.objects.create(
+        session=session,
+        player=pete,
+        paid=True,
+        paid_at=paid_at,
+        payment_method=PlayerSession.PaymentMethod.MONZO,
+        monzo_transaction_id="tx_pete_monzo_1",
+        payment_reference=pete_ref,
+    )
+
+    # 1. Pete can transfer his spot even though he already paid
+    client.force_login(pete_acct)
+    resp = post_json(
+        client, f"/api/tracker/sessions/{session.uuid}/transfer", {"to_player_id": john.id}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["is_signed_up"] is False
+
+    john_ps = PlayerSession.objects.get(session=session, player=john)
+    assert john_ps.paid is True
+    assert john_ps.payment_method == PlayerSession.PaymentMethod.MONZO
+    assert john_ps.monzo_transaction_id == "tx_pete_monzo_1"
+    assert john_ps.payment_reference == john_ref
+
+    credit = SessionPaymentCredit.objects.get(session=session, player=john)
+    assert credit.payment_method == PlayerSession.PaymentMethod.MONZO
+    assert credit.source_payment_reference == pete_ref
+    assert credit.transferred_from_id == pete.id
+    assert not SessionPaymentCredit.objects.filter(session=session, player=pete).exists()
+
+    # 2. If John drops out (removed by admin) and rejoins, he is still marked paid via Monzo
+    client.force_login(owner)
+    del_resp = client.delete(f"/api/tracker/sessions/{session.uuid}/players/{john.id}")
+    assert del_resp.status_code == 200
+    assert not PlayerSession.objects.filter(session=session, player=john).exists()
+
+    client.force_login(john_acct)
+    rejoin_john = post_json(client, f"/api/tracker/sessions/{session.uuid}/signup")
+    assert rejoin_john.status_code == 201
+    john_ps2 = PlayerSession.objects.get(session=session, player=john)
+    assert john_ps2.paid is True
+    assert john_ps2.payment_method == PlayerSession.PaymentMethod.MONZO
+    assert john_ps2.monzo_transaction_id == "tx_pete_monzo_1"
+
+    # 3. If Pete joins again, Pete is marked unpaid with his own deterministic reference
+    client.force_login(pete_acct)
+    rejoin_pete = post_json(client, f"/api/tracker/sessions/{session.uuid}/signup")
+    assert rejoin_pete.status_code == 201
+    pete_ps2 = PlayerSession.objects.get(session=session, player=pete)
+    assert pete_ps2.paid is False
+    assert pete_ps2.payment_method == ""
+    assert pete_ps2.payment_reference == pete_ref
+
+    # 4. If admin explicitly marks John unpaid, his payment credit is cleared
+    client.force_login(owner)
+    toggle_resp = post_json(
+        client, f"/api/tracker/clubs/{club.slug}/payments/{john_ps2.id}/toggle"
+    )
+    assert toggle_resp.status_code == 200
+    assert toggle_resp.json()["paid"] is False
+    assert not SessionPaymentCredit.objects.filter(session=session, player=john).exists()
+

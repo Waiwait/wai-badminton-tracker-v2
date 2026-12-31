@@ -35,6 +35,7 @@ from .models import (
     Player,
     PlayerSession,
     Session,
+    SessionPaymentCredit,
     SessionWaitlistEntry,
     UpcomingMatch,
 )
@@ -98,6 +99,7 @@ from .schemas import (
     TransferCandidateOut,
 )
 from .services import (
+    apply_payment_credit_if_any,
     archive_or_delete_players,
     build_payment_report,
     build_player_profile,
@@ -1049,12 +1051,15 @@ def add_players_to_session(request, session_uuid: UUID, payload: AddSessionPlaye
     results: list[SessionPlayerOut] = []
     with transaction.atomic():
         for player in club_players:
+            SessionWaitlistEntry.objects.filter(session=session, player=player).delete()
             ps, created = PlayerSession.objects.get_or_create(
                 session=session,
                 player=player,
                 defaults={"paid": auto_paid},
             )
-            if not created and ps.pause:
+            if created:
+                apply_payment_credit_if_any(session, ps)
+            elif ps.pause:
                 ps.pause = False
                 ps.save(update_fields=["pause"])
             if (
@@ -1389,6 +1394,10 @@ def toggle_payment(request, slug: str, player_session_id: int):
         ps.payment_method = ""
         ps.monzo_transaction_id = ""
         ps.save(update_fields=["paid", "paid_at", "payment_method", "monzo_transaction_id"])
+        SessionPaymentCredit.objects.filter(
+            session_id=ps.session_id,
+            player_id=ps.player_id,
+        ).delete()
     return TogglePaymentOut(
         player_session_id=ps.id,
         paid=ps.paid,

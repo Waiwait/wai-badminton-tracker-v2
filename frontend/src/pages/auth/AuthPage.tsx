@@ -31,10 +31,10 @@ const OAUTH_ERROR_MESSAGES: Record<string, string> = {
 export function BrandMark() {
   return (
     <img
-      src="/pigeon.svg"
+      src={`${import.meta.env.BASE_URL}pigeon.svg`}
       alt=""
       aria-hidden="true"
-      className="h-10 w-10 rounded-xl shadow-xs"
+      className="h-10 w-10 rounded-xl shadow-xs shrink-0"
     />
   );
 }

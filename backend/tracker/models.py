@@ -242,6 +242,63 @@ class SessionWaitlistEntry(models.Model):
         return f"{self.player.name} waitlisted @ {self.session.date}"
 
 
+class SessionPaymentCredit(models.Model):
+    """Persistent paid entitlement for a (session, player) pair.
+
+    Survives if the player drops out and rejoins, and moves to the recipient
+    when a paid spot is transferred (so the original payer is no longer credited).
+    """
+
+    session = models.ForeignKey(
+        Session,
+        on_delete=models.CASCADE,
+        related_name="payment_credits",
+    )
+    player = models.ForeignKey(
+        Player,
+        on_delete=models.CASCADE,
+        related_name="session_payment_credits",
+    )
+    payment_method = models.CharField(
+        max_length=16,
+        choices=PlayerSession.PaymentMethod.choices,
+        blank=True,
+        default="",
+    )
+    paid_at = models.DateTimeField(null=True, blank=True)
+    monzo_transaction_id = models.CharField(
+        max_length=128,
+        blank=True,
+        default="",
+    )
+    source_payment_reference = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        help_text="Original payment reference (e.g. from a transferred Monzo payment).",
+    )
+    transferred_from = models.ForeignKey(
+        Player,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="transferred_payment_credits",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["session", "player"],
+                name="unique_payment_credit_per_session_player",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.player.name} paid credit @ {self.session.date}"
+
+
 class Court(models.Model):
     session = models.ForeignKey(
         Session,

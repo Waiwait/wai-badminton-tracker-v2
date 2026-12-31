@@ -34,10 +34,11 @@ from .models import (
     Player,
     PlayerSession,
     Session,
+    SessionPaymentCredit,
     SessionWaitlistEntry,
     UpcomingMatch,
 )
-from .monzo import build_monzo_me_url, ensure_payment_reference
+from .monzo import build_monzo_me_url, build_payment_reference, ensure_payment_reference
 from .schemas import (
     ActiveMatchOut,
     CourtOut,
@@ -666,8 +667,9 @@ def _ensure_player_removable_from_session(
     ps: PlayerSession,
     *,
     self_service: bool,
+    allow_paid: bool = False,
 ) -> None:
-    if self_service and session.payments_enabled and ps.paid:
+    if self_service and not allow_paid and session.payments_enabled and ps.paid:
         raise HttpError(
             409,
             "You have already paid for this session and cannot cancel your sign-up online. "
@@ -708,14 +710,71 @@ def _ensure_player_removable_from_session(
             raise HttpError(409, "Cannot remove a player who is currently in an upcoming match.")
 
 
-def _create_session_signup(session: Session, player: Player) -> PlayerSession:
-    """Create the PlayerSession row for a confirmed spot (caller holds the session lock)."""
-    ps = PlayerSession.objects.create(
+def _save_payment_credit(
+    session: Session,
+    player: Player,
+    *,
+    payment_method: str,
+    paid_at,
+    monzo_transaction_id: str = "",
+    source_payment_reference: str = "",
+    transferred_from: Player | None = None,
+) -> SessionPaymentCredit:
+    credit, _ = SessionPaymentCredit.objects.update_or_create(
         session=session,
         player=player,
-        pause=True,
-        paid=not session.payments_enabled,
+        defaults={
+            "payment_method": payment_method,
+            "paid_at": paid_at,
+            "monzo_transaction_id": monzo_transaction_id,
+            "source_payment_reference": source_payment_reference,
+            "transferred_from": transferred_from,
+        },
     )
+    return credit
+
+
+def apply_payment_credit_if_any(session: Session, ps: PlayerSession) -> bool:
+    """Apply an existing SessionPaymentCredit to an unpaid PlayerSession if one exists."""
+    if not session.payments_enabled or ps.paid:
+        return False
+    credit = SessionPaymentCredit.objects.filter(
+        session=session, player_id=ps.player_id
+    ).first()
+    if credit is None:
+        return False
+    ps.paid = True
+    ps.paid_at = credit.paid_at
+    ps.payment_method = credit.payment_method
+    ps.monzo_transaction_id = credit.monzo_transaction_id
+    ps.save(update_fields=["paid", "paid_at", "payment_method", "monzo_transaction_id"])
+    return True
+
+
+def _create_session_signup(session: Session, player: Player) -> PlayerSession:
+    """Create the PlayerSession row for a confirmed spot (caller holds the session lock)."""
+    credit = (
+        SessionPaymentCredit.objects.filter(session=session, player=player).first()
+        if session.payments_enabled
+        else None
+    )
+    if credit is not None:
+        ps = PlayerSession.objects.create(
+            session=session,
+            player=player,
+            pause=True,
+            paid=True,
+            paid_at=credit.paid_at,
+            payment_method=credit.payment_method,
+            monzo_transaction_id=credit.monzo_transaction_id,
+        )
+    else:
+        ps = PlayerSession.objects.create(
+            session=session,
+            player=player,
+            pause=True,
+            paid=not session.payments_enabled,
+        )
     if (
         session.payments_enabled
         and session.club.payments_enabled
@@ -847,11 +906,24 @@ def remove_player_from_session_service(session: Session, player_id: int) -> None
         locked_session = Session.objects.select_for_update().select_related("club").get(
             pk=session.pk
         )
-        ps = PlayerSession.objects.filter(session=locked_session, player_id=player_id).first()
+        ps = (
+            PlayerSession.objects.select_related("player")
+            .filter(session=locked_session, player_id=player_id)
+            .first()
+        )
         if ps is None:
             raise HttpError(404, "Player is not in this session.")
 
         _ensure_player_removable_from_session(locked_session, ps, self_service=False)
+        if locked_session.payments_enabled and ps.paid:
+            _save_payment_credit(
+                locked_session,
+                ps.player,
+                payment_method=ps.payment_method,
+                paid_at=ps.paid_at,
+                monzo_transaction_id=ps.monzo_transaction_id,
+                source_payment_reference=ps.payment_reference or "",
+            )
         ps.delete()
         promote_waitlist(locked_session)
 
@@ -928,12 +1000,58 @@ def transfer_session_spot_service(
         if PlayerSession.objects.filter(session=locked_session, player=target).exists():
             raise HttpError(409, f"{target.name} already has a spot in this session.")
 
-        _ensure_player_removable_from_session(locked_session, ps, self_service=True)
+        _ensure_player_removable_from_session(
+            locked_session, ps, self_service=True, allow_paid=True
+        )
 
-        # The spot (and its payment state) changes hands; the recipient leaves the queue.
+        # The spot (and any paid entitlement) moves to the recipient; the recipient leaves the queue.
         SessionWaitlistEntry.objects.filter(session=locked_session, player=target).delete()
+        original_ref = ps.payment_reference or ""
+
+        # Original payer gives up any payment credit for this session.
+        SessionPaymentCredit.objects.filter(session=locked_session, player=viewer).delete()
+
+        update_fields = ["player"]
         ps.player = target
-        ps.save(update_fields=["player"])
+
+        if locked_session.payments_enabled:
+            if ps.paid:
+                _save_payment_credit(
+                    locked_session,
+                    target,
+                    payment_method=ps.payment_method,
+                    paid_at=ps.paid_at,
+                    monzo_transaction_id=ps.monzo_transaction_id,
+                    source_payment_reference=original_ref,
+                    transferred_from=viewer,
+                )
+            else:
+                target_credit = SessionPaymentCredit.objects.filter(
+                    session=locked_session, player=target
+                ).first()
+                if target_credit is not None:
+                    ps.paid = True
+                    ps.paid_at = target_credit.paid_at
+                    ps.payment_method = target_credit.payment_method
+                    ps.monzo_transaction_id = target_credit.monzo_transaction_id
+                    update_fields.extend(
+                        ["paid", "paid_at", "payment_method", "monzo_transaction_id"]
+                    )
+
+        # Update deterministic payment reference to the recipient so the original player's
+        # reference is freed if they sign up again later.
+        monzo_enabled = (
+            locked_session.payments_enabled
+            and locked_session.club.payments_enabled
+            and locked_session.club.monzo_payments_enabled
+        )
+        if original_ref or monzo_enabled:
+            ps.payment_reference = build_payment_reference(
+                locked_session.id, target.id, target.name
+            )
+            update_fields.append("payment_reference")
+
+        ps.save(update_fields=update_fields)
         return serialize_session(
             locked_session,
             viewer_player_id=viewer.id,
