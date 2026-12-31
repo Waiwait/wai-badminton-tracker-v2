@@ -43,18 +43,30 @@ class Player(models.Model):
         decimal_places=2,
         default=Decimal("4.00"),
     )
+    archived = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Soft-archived players are hidden from active rosters while preserving historical match and payment records.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
                 fields=["club", "name"],
+                condition=Q(archived=False),
                 name="unique_player_name_per_club",
             ),
             models.UniqueConstraint(
                 fields=["club", "account"],
                 condition=Q(account__isnull=False),
                 name="unique_account_per_club_player",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["club", "archived", "name"],
+                name="tracker_player_club_arch_idx",
             ),
         ]
         ordering = ["name"]
@@ -103,26 +115,47 @@ class Session(models.Model):
                 name="unique_active_session_per_club",
             ),
         ]
+        indexes = [
+            models.Index(
+                fields=["club", "-date", "-id"],
+                name="tracker_sess_club_date_idx",
+            ),
+            models.Index(
+                fields=["club", "active", "date"],
+                name="tracker_sess_club_act_dt_idx",
+            ),
+        ]
         ordering = ["-date", "-id"]
 
     def save(self, *args, **kwargs):
         with transaction.atomic():
             update_fields = kwargs.get("update_fields")
+            ended_session_ids: list[int] = []
             if self.active:
                 self.ended_at = None
                 if update_fields is not None and "ended_at" not in update_fields:
                     kwargs["update_fields"] = [*update_fields, "ended_at"]
-                Session.objects.filter(
+                other_active = Session.objects.filter(
                     club_id=self.club_id,
                     active=True,
-                ).exclude(pk=self.pk).update(active=False, ended_at=timezone.now())
+                ).exclude(pk=self.pk)
+                ended_session_ids = list(other_active.values_list("id", flat=True))
+                if ended_session_ids:
+                    Session.objects.filter(id__in=ended_session_ids).update(
+                        active=False,
+                        ended_at=timezone.now(),
+                    )
             elif self.pk is not None:
                 was_active = Session.objects.filter(pk=self.pk, active=True).exists()
-                if was_active and self.ended_at is None:
-                    self.ended_at = timezone.now()
-                    if update_fields is not None and "ended_at" not in update_fields:
-                        kwargs["update_fields"] = [*update_fields, "ended_at"]
+                if was_active:
+                    ended_session_ids = [self.pk]
+                    if self.ended_at is None:
+                        self.ended_at = timezone.now()
+                        if update_fields is not None and "ended_at" not in update_fields:
+                            kwargs["update_fields"] = [*update_fields, "ended_at"]
             super().save(*args, **kwargs)
+            if ended_session_ids:
+                UpcomingMatch.objects.filter(session_id__in=ended_session_ids).delete()
 
     def __str__(self) -> str:
         return f"{self.club.slug} — {self.date} ({self.venue})"
@@ -419,6 +452,12 @@ class MonzoWebhookEvent(models.Model):
 
     class Meta:
         ordering = ["-received_at", "-id"]
+        indexes = [
+            models.Index(
+                fields=["club", "-received_at", "-id"],
+                name="tracker_monzo_club_rec_idx",
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["club", "monzo_transaction_id"],

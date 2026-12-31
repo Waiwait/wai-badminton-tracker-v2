@@ -30,7 +30,6 @@ import { ApiError } from "@/api/client";
 import {
   disconnectMonzoWebhook,
   getClubSettings,
-  listClubPlayers,
   listMonzoWebhookEvents,
   registerMonzoWebhook,
   rotateMonzoWebhookSecret,
@@ -201,10 +200,8 @@ export function SettingsPage() {
     queryFn: () => getClubSettings(slug),
   });
 
-  const { data: players = [] } = useQuery({
-    queryKey: ["club", slug, "players"],
-    queryFn: () => listClubPlayers(slug),
-  });
+  const playerCount = settings?.player_count ?? 0;
+  const playersNeedingSigmaReset = settings?.players_needing_sigma_reset ?? 0;
 
   const { data: clubInvite } = useQuery({
     queryKey: ["club", slug, "invite"],
@@ -1229,7 +1226,7 @@ export function SettingsPage() {
                 type="button"
                 size="sm"
                 variant="secondary"
-                disabled={players.length === 0}
+                disabled={playerCount === 0}
                 onClick={() => setResetSigmaModalOpen(true)}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
@@ -1252,7 +1249,7 @@ export function SettingsPage() {
                 type="button"
                 size="sm"
                 variant="secondary"
-                disabled={players.length === 0}
+                disabled={playerCount === 0}
                 onClick={() => setRemoveInactiveModalOpen(true)}
                 className="hover:border-rose-300 hover:text-rose-700 dark:hover:border-rose-500/40 dark:hover:text-rose-300"
               >
@@ -1274,7 +1271,8 @@ export function SettingsPage() {
       open={resetSigmaModalOpen}
       onClose={() => setResetSigmaModalOpen(false)}
       slug={slug}
-      players={players}
+      playerCount={playerCount}
+      playersNeedingReset={playersNeedingSigmaReset}
     />
     <RemoveInactivePlayersModal
       open={removeInactiveModalOpen}

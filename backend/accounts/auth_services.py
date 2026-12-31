@@ -276,6 +276,16 @@ def redeem_club_invite(account: Account, club: Club) -> ClubMembership:
     return membership
 
 
+EMAIL_CHALLENGE_RETENTION_HOURS = 24
+
+
+def prune_expired_email_challenges(*, retention_hours: int = EMAIL_CHALLENGE_RETENTION_HOURS) -> int:
+    """Delete expired email login challenges older than ``retention_hours``."""
+    cutoff = timezone.now() - timedelta(hours=retention_hours)
+    deleted, _ = EmailLoginChallenge.objects.filter(expires_at__lt=cutoff).delete()
+    return deleted
+
+
 def request_email_login(
     raw_email: str,
     app_base_url: str,
@@ -308,6 +318,9 @@ def request_email_login(
     expiry_minutes = getattr(settings, "EMAIL_LOGIN_EXPIRY_MINUTES", 15)
     cooldown_seconds = getattr(settings, "EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS", 30)
     max_requests = getattr(settings, "EMAIL_LOGIN_MAX_REQUESTS_PER_WINDOW", 5)
+
+    # Opportunistically keep EmailLoginChallenge bounded without needing an external cron job
+    prune_expired_email_challenges()
 
     window_start = now - timedelta(minutes=expiry_minutes)
     recent_qs = EmailLoginChallenge.objects.filter(email=email, created_at__gte=window_start)

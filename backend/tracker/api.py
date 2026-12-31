@@ -29,6 +29,7 @@ from .models import (
     Court,
     GenderPair,
     Match,
+    MatchParticipant,
     MonzoWebhookEvent,
     Pair,
     Player,
@@ -69,6 +70,7 @@ from .schemas import (
     PlayerBulkImportOut,
     PlayerCreateIn,
     PlayerImportErrorOut,
+    PlayerListOut,
     PlayerOut,
     PlayerProfileOut,
     PlayerUpdateIn,
@@ -79,6 +81,7 @@ from .schemas import (
     ResetSigmaOut,
     SessionCreateIn,
     SessionListOut,
+    SessionMatchHistoryPageOut,
     SessionOut,
     SessionPlayerOut,
     SessionSignedUpPlayerOut,
@@ -92,8 +95,10 @@ from .schemas import (
     TogglePaymentOut,
 )
 from .services import (
+    archive_or_delete_players,
     build_payment_report,
     build_player_profile,
+    build_session_match_history_page,
     build_session_state,
     build_session_summary,
     cancel_session_signup_service,
@@ -167,6 +172,10 @@ def _serialize_club_settings(club: Club, request=None) -> ClubSettingsOut:
     webhook_url = (
         _build_club_monzo_webhook_url(club, request) if request is not None else None
     )
+    player_stats = Player.objects.filter(club=club, archived=False).aggregate(
+        player_count=Count("id"),
+        players_needing_sigma_reset=Count("id", filter=~Q(sigma=Decimal("4.00"))),
+    )
     return ClubSettingsOut(
         id=club.id,
         name=club.name,
@@ -189,6 +198,8 @@ def _serialize_club_settings(club: Club, request=None) -> ClubSettingsOut:
         monzo_account_id=club.monzo_account_id,
         monzo_webhook_id=club.monzo_webhook_id,
         monzo_last_webhook_at=club.monzo_last_webhook_at,
+        player_count=int(player_stats["player_count"] or 0),
+        players_needing_sigma_reset=int(player_stats["players_needing_sigma_reset"] or 0),
     )
 
 
@@ -326,21 +337,44 @@ def update_club_settings(request, slug: str, payload: ClubSettingsUpdateIn):
     return _serialize_club_settings(club, request=request)
 
 
-@router.get("/clubs/{slug}/players", auth=django_auth, response=list[PlayerOut])
+@router.get("/clubs/{slug}/players", auth=django_auth, response=PlayerListOut)
 def list_club_players(
     request,
     slug: str,
     q: str | None = None,
+    gender: Literal["M", "F"] | None = None,
     unlinked: bool = False,
+    page: int = 1,
+    page_size: int = 50,
 ):
     club, _ = require_club_admin(request.user, slug)
-    skill_tiers = compute_club_skill_tiers(club.id)
-    qs = Player.objects.filter(club=club).order_by("name")
-    if q:
+    bounded_page = max(1, page)
+    bounded_size = max(1, min(page_size, 200))
+
+    qs = Player.objects.filter(club=club, archived=False).order_by("name", "id")
+    if q and q.strip():
         qs = qs.filter(name__icontains=q.strip())
+    if gender in ("M", "F"):
+        qs = qs.filter(gender=gender)
     if unlinked:
         qs = qs.filter(account__isnull=True)
-    return [_serialize_player(p, skill_tier=skill_tiers.get(p.id)) for p in qs]
+
+    total = qs.count()
+    total_pages = max(1, math.ceil(total / bounded_size))
+    effective_page = min(bounded_page, total_pages)
+    offset = (effective_page - 1) * bounded_size
+    page_players = list(qs[offset : offset + bounded_size])
+
+    skill_tiers = compute_club_skill_tiers(club.id) if page_players else {}
+    return PlayerListOut(
+        items=[_serialize_player(p, skill_tier=skill_tiers.get(p.id)) for p in page_players],
+        total=total,
+        page=effective_page,
+        page_size=bounded_size,
+        total_pages=total_pages,
+        has_next=effective_page < total_pages,
+        has_previous=effective_page > 1,
+    )
 
 
 @router.post("/clubs/{slug}/players", auth=django_auth, response={201: PlayerOut})
@@ -415,7 +449,7 @@ def import_club_players(request, slug: str, payload: PlayerBulkImportIn):
 
     with transaction.atomic():
         existing_by_name = {
-            p.name: p for p in Player.objects.select_for_update().filter(club=club)
+            p.name: p for p in Player.objects.select_for_update().filter(club=club, archived=False)
         }
 
         for idx, item in enumerate(payload.players):
@@ -532,7 +566,7 @@ def remove_inactive_club_players(
 @router.patch("/clubs/{slug}/players/{player_id}", auth=django_auth, response=PlayerOut)
 def update_club_player(request, slug: str, player_id: int, payload: PlayerUpdateIn):
     club, _ = require_club_admin(request.user, slug)
-    player = get_object_or_404(Player, id=player_id, club=club)
+    player = get_object_or_404(Player, id=player_id, club=club, archived=False)
 
     updates: list[str] = []
     if payload.name is not None:
@@ -568,9 +602,15 @@ def update_club_player(request, slug: str, player_id: int, payload: PlayerUpdate
 @router.delete("/clubs/{slug}/players/{player_id}", auth=django_auth)
 def delete_club_player(request, slug: str, player_id: int):
     club, _ = require_club_admin(request.user, slug)
-    player = get_object_or_404(Player, id=player_id, club=club)
-    player.delete()
-    return {"status": "ok"}
+    player = get_object_or_404(Player, id=player_id, club=club, archived=False)
+    if MatchParticipant.objects.filter(
+        player=player,
+        match_team__match__finished=False,
+    ).exists():
+        raise HttpError(409, "Cannot remove a player who is currently in an active match.")
+    with transaction.atomic():
+        archived_count, _ = archive_or_delete_players(club, [player.id])
+    return {"status": "ok", "archived": archived_count > 0}
 
 
 @router.get("/clubs/{slug}/player-profile", auth=django_auth, response=PlayerProfileOut)
@@ -587,12 +627,14 @@ def get_player_profile(
     """
     club, _ = require_club_member(request.user, slug)
     admin = is_club_admin(request.user, club)
-    linked_player = Player.objects.filter(club=club, account=request.user).first()
+    linked_player = Player.objects.filter(club=club, account=request.user, archived=False).first()
 
     if player_id is not None:
         if not admin and (linked_player is None or player_id != linked_player.id):
             raise HttpError(403, "Only club admins can view other players' profiles.")
-        target_player: Player | None = get_object_or_404(Player, id=player_id, club=club)
+        target_player: Player | None = get_object_or_404(
+            Player, id=player_id, club=club, archived=False
+        )
     else:
         target_player = linked_player
 
@@ -610,19 +652,30 @@ def get_player_profile(
 # ====================== SESSIONS ======================
 
 
-def _sessions_with_counts(club: Club):
-    return (
-        Session.objects.filter(club=club)
-        .select_related("club")
-        .annotate(
-            player_count=Count("player_sessions", distinct=True),
-            match_count=Count(
-                "courts__matches",
-                filter=Q(courts__matches__finished=True, courts__matches__cancelled=False),
-                distinct=True,
-            ),
-        )
+def _attach_session_counts(sessions: list[Session]) -> None:
+    """Attach player_count and finished non-cancelled match_count to a page of sessions without Cartesian joins."""
+    if not sessions:
+        return
+    session_ids = [s.id for s in sessions]
+    player_counts = dict(
+        PlayerSession.objects.filter(session_id__in=session_ids)
+        .values("session_id")
+        .annotate(c=Count("id"))
+        .values_list("session_id", "c")
     )
+    match_counts = dict(
+        Match.objects.filter(
+            court__session_id__in=session_ids,
+            finished=True,
+            cancelled=False,
+        )
+        .values("court__session_id")
+        .annotate(c=Count("id"))
+        .values_list("court__session_id", "c")
+    )
+    for s in sessions:
+        s.player_count = player_counts.get(s.id, 0)  # type: ignore[attr-defined]
+        s.match_count = match_counts.get(s.id, 0)  # type: ignore[attr-defined]
 
 
 def _clean_session_venue(raw: str | None) -> str:
@@ -647,7 +700,7 @@ def list_club_sessions(
     bounded_page = max(1, page)
     bounded_size = max(1, min(page_size, 50))
 
-    qs = _sessions_with_counts(club)
+    qs = Session.objects.filter(club=club).select_related("club")
 
     if scope == "upcoming":
         qs = qs.filter(
@@ -665,9 +718,10 @@ def list_club_sessions(
     effective_page = min(bounded_page, total_pages)
     offset = (effective_page - 1) * bounded_size
     page_sessions = list(qs[offset : offset + bounded_size])
+    _attach_session_counts(page_sessions)
 
     viewer_player_id = (
-        Player.objects.filter(club=club, account=request.user)
+        Player.objects.filter(club=club, account=request.user, archived=False)
         .values_list("id", flat=True)
         .first()
     )
@@ -821,7 +875,7 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
             _maybe_save_club_venue(club, venue)
 
     viewer_player_id = (
-        Player.objects.filter(club=club, account=request.user)
+        Player.objects.filter(club=club, account=request.user, archived=False)
         .values_list("id", flat=True)
         .first()
     )
@@ -834,7 +888,7 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
 @router.patch("/clubs/{slug}/sessions/{session_uuid}", auth=django_auth, response=SessionOut)
 def update_club_session(request, slug: str, session_uuid: UUID, payload: SessionUpdateIn):
     club, _ = require_club_admin(request.user, slug)
-    session = get_object_or_404(_sessions_with_counts(club), uuid=session_uuid)
+    session = get_object_or_404(Session.objects.select_related("club"), uuid=session_uuid, club=club)
 
     new_venue: str | None = None
     if payload.venue is not None:
@@ -873,8 +927,9 @@ def update_club_session(request, slug: str, session_uuid: UUID, payload: Session
         if payload.save_venue and new_venue is not None:
             _maybe_save_club_venue(club, new_venue)
 
+    _attach_session_counts([session])
     viewer_player_id = (
-        Player.objects.filter(club=club, account=request.user)
+        Player.objects.filter(club=club, account=request.user, archived=False)
         .values_list("id", flat=True)
         .first()
     )
@@ -909,7 +964,7 @@ def get_session_state(request, session_uuid: UUID):
     viewer_player_id: int | None = None
     if member and getattr(request.user, "is_authenticated", False):
         viewer_player_id = (
-            Player.objects.filter(club=session.club, account=request.user)
+            Player.objects.filter(club=session.club, account=request.user, archived=False)
             .values_list("id", flat=True)
             .first()
         )
@@ -919,6 +974,18 @@ def get_session_state(request, session_uuid: UUID):
         is_club_member=member,
         viewer_player_id=viewer_player_id,
     )
+
+
+@router.get("/sessions/{session_uuid}/history", response=SessionMatchHistoryPageOut)
+def get_session_history(
+    request,
+    session_uuid: UUID,
+    page: int = 1,
+    page_size: int = 25,
+):
+    """Return paginated finished match history for a session (most recent first)."""
+    session = get_object_or_404(Session.objects.select_related("club"), uuid=session_uuid)
+    return build_session_match_history_page(session, page=page, page_size=page_size)
 
 
 @router.get("/sessions/{session_uuid}/summary", response=SessionSummaryOut)
@@ -940,7 +1007,9 @@ def add_players_to_session(request, session_uuid: UUID, payload: AddSessionPlaye
     if not payload.player_ids:
         raise HttpError(400, "player_ids cannot be empty.")
 
-    club_players = list(Player.objects.filter(club=session.club, id__in=payload.player_ids))
+    club_players = list(
+        Player.objects.filter(club=session.club, id__in=payload.player_ids, archived=False)
+    )
     if len(club_players) != len(set(payload.player_ids)):
         raise HttpError(404, "One or more players were not found in this club.")
 
@@ -1247,11 +1316,22 @@ def get_club_payments(
     year: int | None = None,
     month: int | None = None,
     unpaid_only: bool = False,
+    q: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
 ):
     club, _ = require_club_admin(request.user, slug)
     if not club.payments_enabled:
         raise HttpError(403, "Payments are disabled for this club. Enable them in Club Settings.")
-    return build_payment_report(club, year=year, month=month, unpaid_only=unpaid_only)
+    return build_payment_report(
+        club,
+        year=year,
+        month=month,
+        unpaid_only=unpaid_only,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.post(

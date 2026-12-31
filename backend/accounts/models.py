@@ -113,6 +113,7 @@ class EmailLoginChallenge(models.Model):
         ordering = ["-created_at"]
         indexes = [
             models.Index(fields=["email", "-created_at"], name="accounts_em_email_created_idx"),
+            models.Index(fields=["expires_at"], name="accounts_em_expires_idx"),
         ]
 
     @property

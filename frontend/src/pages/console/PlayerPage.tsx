@@ -15,7 +15,11 @@ import {
 import { Link, useParams } from "react-router-dom";
 
 import { getPlayerProfile, listClubPlayers } from "@/api/tracker";
-import type { PlayerBrief, RatingHistoryPoint } from "@/api/types";
+import type {
+  PlayerBrief,
+  RatingHistoryPoint,
+  SessionRatingHistoryPoint,
+} from "@/api/types";
 import { SkillTierIndicator } from "@/components/SkillTierIndicator";
 import { Badge, GenderBadge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -53,11 +57,11 @@ function formatShortDate(isoDate: string): string {
 
 function buildChartSeries(
   history: RatingHistoryPoint[],
+  sessionHistory: SessionRatingHistoryPoint[] | undefined,
   granularity: ChartGranularity
 ): ChartDatum[] {
-  if (history.length === 0) return [];
-
   if (granularity === "game") {
+    if (history.length === 0) return [];
     const first = history[0];
     const baseline: ChartDatum = {
       key: `start-${first.match_id}`,
@@ -78,7 +82,30 @@ function buildChartSeries(
     return [baseline, ...points];
   }
 
-  // Group chronologically by session_id
+  // Prefer server-computed multi-year session history when available
+  if (sessionHistory && sessionHistory.length > 0) {
+    const firstSession = sessionHistory[0];
+    const baseline: ChartDatum = {
+      key: `session-start-${firstSession.session_id}`,
+      mu: Number(firstSession.mu_start),
+      delta: null,
+      label: "Start",
+      sublabel: `${formatShortDate(firstSession.session_date)} · ${firstSession.session_venue}`,
+      isBaseline: true,
+    };
+    const sessionPoints: ChartDatum[] = sessionHistory.map((s) => ({
+      key: `s-${s.session_id}`,
+      mu: Number(s.mu_end),
+      delta: Number(s.mu_delta),
+      label: formatShortDate(s.session_date),
+      sublabel: `${s.session_venue} · ${s.games} game${s.games === 1 ? "" : "s"}`,
+    }));
+    return [baseline, ...sessionPoints];
+  }
+
+  if (history.length === 0) return [];
+
+  // Fallback: group chronological per-game points by session_id
   const grouped: {
     sessionId: number;
     date: string;
@@ -131,14 +158,16 @@ function buildChartSeries(
 
 function RatingHistoryChart({
   history,
+  sessionHistory,
   granularity,
 }: {
   history: RatingHistoryPoint[];
+  sessionHistory?: SessionRatingHistoryPoint[];
   granularity: ChartGranularity;
 }) {
   const series = useMemo(
-    () => buildChartSeries(history, granularity),
-    [history, granularity]
+    () => buildChartSeries(history, sessionHistory, granularity),
+    [history, sessionHistory, granularity]
   );
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 
@@ -416,11 +445,12 @@ export function PlayerPage() {
   const [page, setPage] = useState(1);
   const [granularity, setGranularity] = useState<ChartGranularity>("game");
 
-  const { data: clubPlayers = [] } = useQuery({
-    queryKey: ["club", slug, "players"],
-    queryFn: () => listClubPlayers(slug),
+  const { data: clubPlayersPage } = useQuery({
+    queryKey: ["club", slug, "players", "selector"],
+    queryFn: () => listClubPlayers(slug, { pageSize: 200 }),
     enabled: isAdmin,
   });
+  const clubPlayers = clubPlayersPage?.items ?? [];
 
   // For admins without a linked player, default to the first club player once loaded
   const effectivePlayerId =
@@ -669,7 +699,11 @@ export function PlayerPage() {
           </div>
         </div>
 
-        <RatingHistoryChart history={ratingHistory} granularity={granularity} />
+        <RatingHistoryChart
+          history={ratingHistory}
+          sessionHistory={profile?.session_rating_history}
+          granularity={granularity}
+        />
       </section>
 
       {/* Paginated Match History */}

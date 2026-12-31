@@ -39,16 +39,19 @@ export function AddSessionPlayersModal({
   const [newGender, setNewGender] = useState<Gender>("M");
   const [newMu, setNewMu] = useState("25.00");
 
-  const { data: roster = [], isLoading } = useQuery({
-    queryKey: ["club", clubSlug, "players"],
-    queryFn: () => listClubPlayers(clubSlug),
+  const { data: rosterPage, isLoading } = useQuery({
+    queryKey: ["club", clubSlug, "players", "checkin", search.trim()],
+    queryFn: () =>
+      listClubPlayers(clubSlug, {
+        q: search.trim() || undefined,
+        pageSize: 200,
+      }),
     enabled: open,
   });
 
+  const roster = rosterPage?.items ?? [];
   const available = roster.filter((p) => !existingPlayerIds.has(p.id));
-  const filtered = available.filter((p) =>
-    search.trim() ? p.name.toLowerCase().includes(search.trim().toLowerCase()) : true
-  );
+  const filtered = available;
 
   const checkInMutation = useMutation({
     mutationFn: (ids: number[]) => addPlayersToSession(sessionUuid, ids),

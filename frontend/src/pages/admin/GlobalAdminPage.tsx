@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Building2,
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Link2,
   LogOut,
@@ -24,7 +26,7 @@ import {
   updateGlobalUser,
 } from "@/api/accounts";
 import { ApiError } from "@/api/client";
-import type { GlobalUserAdmin } from "@/api/types";
+import type { GlobalUserAdmin, GlobalUserListResult } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -35,6 +37,8 @@ import { cn } from "@/lib/utils";
 import { BrandMark } from "@/pages/auth/AuthPage";
 
 type UserFilter = "all" | "club_creators" | "superadmins" | "regular";
+
+const ADMIN_PAGE_SIZE = 25;
 
 function formatShortDate(iso: string): string {
   const date = new Date(iso);
@@ -55,22 +59,55 @@ export function GlobalAdminPage() {
   const [tab, setTab] = useState<"users" | "clubs">("users");
   const [userSearch, setUserSearch] = useState("");
   const [userFilter, setUserFilter] = useState<UserFilter>("all");
+  const [usersPageNum, setUsersPageNum] = useState(1);
+
   const [clubSearch, setClubSearch] = useState("");
+  const [clubsPageNum, setClubsPageNum] = useState(1);
+
   const [pendingUserId, setPendingUserId] = useState<number | null>(null);
   const [superadminTarget, setSuperadminTarget] = useState<{
     account: GlobalUserAdmin;
     promote: boolean;
   } | null>(null);
 
-  const { data: users = [], isLoading: loadingUsers } = useQuery({
-    queryKey: ["admin", "users"],
-    queryFn: () => listGlobalUsers(),
+  const trimmedUserSearch = userSearch.trim();
+  const trimmedClubSearch = clubSearch.trim();
+
+  const {
+    data: usersPage,
+    isLoading: loadingUsers,
+    isFetching: fetchingUsers,
+  } = useQuery({
+    queryKey: [
+      "admin",
+      "users",
+      trimmedUserSearch,
+      userFilter,
+      usersPageNum,
+      ADMIN_PAGE_SIZE,
+    ],
+    queryFn: () =>
+      listGlobalUsers({
+        q: trimmedUserSearch || undefined,
+        roleFilter: userFilter,
+        page: usersPageNum,
+        pageSize: ADMIN_PAGE_SIZE,
+      }),
     enabled: isSuperadmin,
   });
 
-  const { data: clubs = [], isLoading: loadingClubs } = useQuery({
-    queryKey: ["admin", "clubs"],
-    queryFn: () => listGlobalClubs(),
+  const {
+    data: clubsPage,
+    isLoading: loadingClubs,
+    isFetching: fetchingClubs,
+  } = useQuery({
+    queryKey: ["admin", "clubs", trimmedClubSearch, clubsPageNum, ADMIN_PAGE_SIZE],
+    queryFn: () =>
+      listGlobalClubs({
+        q: trimmedClubSearch || undefined,
+        page: clubsPageNum,
+        pageSize: ADMIN_PAGE_SIZE,
+      }),
     enabled: isSuperadmin,
   });
 
@@ -113,8 +150,15 @@ export function GlobalAdminPage() {
       return updateGlobalUser(args.userId, args.payload);
     },
     onSuccess: (updated, vars) => {
-      queryClient.setQueryData<GlobalUserAdmin[]>(["admin", "users"], (prev) =>
-        prev ? prev.map((u) => (u.id === updated.id ? updated : u)) : prev
+      queryClient.setQueriesData<GlobalUserListResult>(
+        { queryKey: ["admin", "users"] },
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((u) => (u.id === updated.id ? updated : u)),
+              }
+            : prev
       );
       queryClient.invalidateQueries({ queryKey: ["admin", "users"] });
       setSuperadminTarget(null);
@@ -151,31 +195,21 @@ export function GlobalAdminPage() {
     );
   }
 
-  const clubCreatorCount = users.filter((u) => u.can_create_clubs).length;
-  const superadminCount = users.filter((u) => u.is_superuser).length;
+  const users = usersPage?.items ?? [];
+  const totalUsers = usersPage?.total_users ?? usersPage?.total ?? users.length;
+  const clubCreatorCount = usersPage?.club_creator_count ?? 0;
+  const superadminCount = usersPage?.superadmin_count ?? 0;
+  const usersCurrentPage = usersPage?.page ?? usersPageNum;
+  const usersTotalPages = usersPage?.total_pages ?? 1;
+  const usersHasPrev = usersPage?.has_previous ?? usersCurrentPage > 1;
+  const usersHasNext = usersPage?.has_next ?? usersCurrentPage < usersTotalPages;
 
-  const filteredUsers = users.filter((u) => {
-    if (userFilter === "club_creators" && (!u.can_create_clubs || u.is_superuser)) return false;
-    if (userFilter === "superadmins" && !u.is_superuser) return false;
-    if (userFilter === "regular" && (u.can_create_clubs || u.is_superuser)) return false;
-    if (userSearch.trim()) {
-      const q = userSearch.trim().toLowerCase();
-      return (
-        u.email.toLowerCase().includes(q) || u.display_name.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
-
-  const filteredClubs = clubs.filter((c) => {
-    if (!clubSearch.trim()) return true;
-    const q = clubSearch.trim().toLowerCase();
-    return (
-      c.name.toLowerCase().includes(q) ||
-      c.slug.toLowerCase().includes(q) ||
-      c.owners.some((owner) => owner.toLowerCase().includes(q))
-    );
-  });
+  const clubs = clubsPage?.items ?? [];
+  const totalClubs = clubsPage?.total ?? clubs.length;
+  const clubsCurrentPage = clubsPage?.page ?? clubsPageNum;
+  const clubsTotalPages = clubsPage?.total_pages ?? 1;
+  const clubsHasPrev = clubsPage?.has_previous ?? clubsCurrentPage > 1;
+  const clubsHasNext = clubsPage?.has_next ?? clubsCurrentPage < clubsTotalPages;
 
   function handleToggleClubCreator(target: GlobalUserAdmin) {
     const nextValue = !target.can_create_clubs;
@@ -270,7 +304,7 @@ export function GlobalAdminPage() {
           <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 shadow-2xs">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total users</p>
             <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-              {users.length}
+              {totalUsers}
             </p>
           </div>
           <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 shadow-2xs">
@@ -288,7 +322,7 @@ export function GlobalAdminPage() {
           <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-4 shadow-2xs">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total clubs</p>
             <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-              {clubs.length}
+              {totalClubs}
             </p>
           </div>
         </section>
@@ -390,7 +424,7 @@ export function GlobalAdminPage() {
             <Users className="h-4 w-4" />
             Users
             <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-xs tabular-nums">
-              {users.length}
+              {totalUsers}
             </span>
           </button>
           <button
@@ -408,7 +442,7 @@ export function GlobalAdminPage() {
             <Building2 className="h-4 w-4" />
             Clubs
             <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-xs tabular-nums">
-              {clubs.length}
+              {totalClubs}
             </span>
           </button>
         </div>
@@ -422,7 +456,10 @@ export function GlobalAdminPage() {
                 <input
                   type="search"
                   value={userSearch}
-                  onChange={(e) => setUserSearch(e.target.value)}
+                  onChange={(e) => {
+                    setUserSearch(e.target.value);
+                    setUsersPageNum(1);
+                  }}
                   placeholder="Search by name or email..."
                   aria-label="Search users"
                   className="block w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-9 pr-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-600/15 dark:focus:ring-brand-400/20"
@@ -434,7 +471,10 @@ export function GlobalAdminPage() {
                   <button
                     key={btn.id}
                     type="button"
-                    onClick={() => setUserFilter(btn.id)}
+                    onClick={() => {
+                      setUserFilter(btn.id);
+                      setUsersPageNum(1);
+                    }}
                     className={cn(
                       "rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer",
                       userFilter === btn.id
@@ -452,13 +492,13 @@ export function GlobalAdminPage() {
               <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 Loading users...
               </div>
-            ) : filteredUsers.length === 0 ? (
+            ) : users.length === 0 ? (
               <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 No users match your current filter.
               </div>
             ) : (
               <div className="space-y-3">
-                {filteredUsers.map((account) => {
+                {users.map((account) => {
                   const isSelf = account.id === user?.id;
                   const isBusy = pendingUserId === account.id;
 
@@ -571,6 +611,39 @@ export function GlobalAdminPage() {
                 })}
               </div>
             )}
+
+            {usersTotalPages > 1 && (
+              <nav
+                aria-label="Users pagination"
+                className="flex items-center justify-between gap-3 pt-1"
+              >
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  Page {usersCurrentPage} of {usersTotalPages}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!usersHasPrev || fetchingUsers}
+                    onClick={() => setUsersPageNum((p) => Math.max(1, p - 1))}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!usersHasNext || fetchingUsers}
+                    onClick={() => setUsersPageNum((p) => p + 1)}
+                  >
+                    Next
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </nav>
+            )}
           </section>
         )}
 
@@ -582,7 +655,10 @@ export function GlobalAdminPage() {
               <input
                 type="search"
                 value={clubSearch}
-                onChange={(e) => setClubSearch(e.target.value)}
+                onChange={(e) => {
+                  setClubSearch(e.target.value);
+                  setClubsPageNum(1);
+                }}
                 placeholder="Search clubs or owners..."
                 aria-label="Search clubs"
                 className="block w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-9 pr-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-600/15 dark:focus:ring-brand-400/20"
@@ -593,13 +669,13 @@ export function GlobalAdminPage() {
               <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 Loading clubs...
               </div>
-            ) : filteredClubs.length === 0 ? (
+            ) : clubs.length === 0 ? (
               <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 No clubs found.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {filteredClubs.map((club) => (
+                {clubs.map((club) => (
                   <div
                     key={club.id}
                     className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-5 shadow-2xs space-y-3"
@@ -661,6 +737,39 @@ export function GlobalAdminPage() {
                   </div>
                 ))}
               </div>
+            )}
+
+            {clubsTotalPages > 1 && (
+              <nav
+                aria-label="Clubs pagination"
+                className="flex items-center justify-between gap-3 pt-1"
+              >
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  Page {clubsCurrentPage} of {clubsTotalPages}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!clubsHasPrev || fetchingClubs}
+                    onClick={() => setClubsPageNum((p) => Math.max(1, p - 1))}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={!clubsHasNext || fetchingClubs}
+                    onClick={() => setClubsPageNum((p) => p + 1)}
+                  >
+                    Next
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </nav>
             )}
           </section>
         )}

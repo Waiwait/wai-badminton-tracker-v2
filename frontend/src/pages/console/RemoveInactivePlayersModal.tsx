@@ -64,6 +64,7 @@ export function RemoveInactivePlayersModal({
       queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
       queryClient.invalidateQueries({ queryKey: ["club", slug, "memberships"] });
       queryClient.invalidateQueries({ queryKey: ["club", slug, "inactive-players"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "settings"] });
 
       const playerLabel = `${res.removed_players} inactive player${res.removed_players === 1 ? "" : "s"}`;
       if (res.removed_memberships > 0) {

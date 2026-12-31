@@ -691,12 +691,26 @@ describe("Global Admin Panel and club creation gating", () => {
           })
         );
       }
-      if (url.endsWith("/api/accounts/admin/users") && method === "GET") {
+      if (url.includes("/api/accounts/admin/users") && method === "GET") {
         return Promise.resolve(
-          new Response(JSON.stringify(userState), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: userState,
+              total: userState.length,
+              total_users: userState.length,
+              club_creator_count: userState.filter((u) => u.can_create_clubs).length,
+              superadmin_count: userState.filter((u) => u.is_superuser).length,
+              page: 1,
+              page_size: 25,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (url.endsWith("/api/accounts/admin/users/2") && method === "PATCH") {
@@ -713,23 +727,31 @@ describe("Global Admin Panel and club creation gating", () => {
           })
         );
       }
-      if (url.endsWith("/api/accounts/admin/clubs")) {
+      if (url.includes("/api/accounts/admin/clubs")) {
         return Promise.resolve(
           new Response(
-            JSON.stringify([
-              {
-                id: 10,
-                name: "London Smash",
-                slug: "london-smash",
-                max_courts: 4,
-                timezone: "Europe/London",
-                created_at: "2026-12-10T10:00:00Z",
-                member_count: 8,
-                player_count: 14,
-                session_count: 3,
-                owners: ["boss@example.com"],
-              },
-            ]),
+            JSON.stringify({
+              items: [
+                {
+                  id: 10,
+                  name: "London Smash",
+                  slug: "london-smash",
+                  max_courts: 4,
+                  timezone: "Europe/London",
+                  created_at: "2026-12-10T10:00:00Z",
+                  member_count: 8,
+                  player_count: 14,
+                  session_count: 3,
+                  owners: ["boss@example.com"],
+                },
+              ],
+              total: 1,
+              page: 1,
+              page_size: 25,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           )
         );
@@ -1347,18 +1369,36 @@ describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
       }
       if (url.endsWith("/api/tracker/clubs/london-smash/settings")) {
         return Promise.resolve(
-          new Response(JSON.stringify(mockClubSettings), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              ...mockClubSettings,
+              player_count: playersState.length,
+              players_needing_sigma_reset: playersState.filter((p) => Number(p.sigma) !== 4).length,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
-      if (url.endsWith("/api/tracker/clubs/london-smash/players")) {
+      if (url.includes("/api/tracker/clubs/london-smash/players") && !url.includes("reset-sigma")) {
         return Promise.resolve(
-          new Response(JSON.stringify(playersState), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: playersState,
+              total: playersState.length,
+              page: 1,
+              page_size: 50,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (url.endsWith("/api/tracker/clubs/london-smash/players/reset-sigma")) {
@@ -1417,26 +1457,56 @@ describe("Roster maintenance actions (reset sigma & remove inactive)", () => {
       }
       if (url.includes("/memberships")) {
         return Promise.resolve(
-          new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: [],
+              total: 0,
+              pending_count: 0,
+              page: 1,
+              page_size: 50,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (url.endsWith("/api/tracker/clubs/london-smash/settings")) {
         return Promise.resolve(
-          new Response(JSON.stringify(mockClubSettings), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              ...mockClubSettings,
+              player_count: playersState.length,
+              players_needing_sigma_reset: playersState.length,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (url.endsWith("/api/tracker/clubs/london-smash/players")) {
         return Promise.resolve(
-          new Response(JSON.stringify(playersState), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: playersState,
+              total: playersState.length,
+              page: 1,
+              page_size: 50,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (url.includes("/api/tracker/clubs/london-smash/players/inactive")) {
@@ -2756,37 +2826,57 @@ describe("Members Payments tab, Player ranking tab, and opaque skill tiers", () 
       }
       if (url.includes("/memberships")) {
         return Promise.resolve(
-          new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
+          new Response(
+            JSON.stringify({
+              items: [],
+              total: 0,
+              pending_count: 0,
+              page: 1,
+              page_size: 25,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          )
         );
       }
       if (url.includes("/players")) {
         return Promise.resolve(
           new Response(
-            JSON.stringify([
-              {
-                id: 10,
-                name: "Ace",
-                gender: "M",
-                mu: "42.00",
-                sigma: "3.10",
-                skill_tier: "black_diamond",
-                account_id: 1,
-                verified: true,
-              },
-              {
-                id: 11,
-                name: "Rookie",
-                gender: "F",
-                mu: "18.00",
-                sigma: "4.00",
-                skill_tier: "green",
-                account_id: null,
-                verified: false,
-              },
-            ]),
+            JSON.stringify({
+              items: [
+                {
+                  id: 10,
+                  name: "Ace",
+                  gender: "M",
+                  mu: "42.00",
+                  sigma: "3.10",
+                  skill_tier: "black_diamond",
+                  account_id: 1,
+                  verified: true,
+                },
+                {
+                  id: 11,
+                  name: "Rookie",
+                  gender: "F",
+                  mu: "18.00",
+                  sigma: "4.00",
+                  skill_tier: "green",
+                  account_id: null,
+                  verified: false,
+                },
+              ],
+              total: 2,
+              page: 1,
+              page_size: 25,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           )
         );
@@ -3032,6 +3122,123 @@ describe("Members Payments tab, Player ranking tab, and opaque skill tiers", () 
     expect(screen.getByText("-0.45")).toBeInTheDocument();
     expect(container.querySelector('[data-skill-tier="black_diamond"]')).not.toBeNull();
   });
+
+  it("lets live session viewers browse older paginated match history when history_total exceeds live cap", async () => {
+    const sessionUuid = "77777777-7777-7777-7777-777777777777";
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "Unauthorized" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.includes(`/api/tracker/sessions/${sessionUuid}/state`)) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              session: {
+                id: 99,
+                uuid: sessionUuid,
+                club_slug: "london-smash",
+                club_name: "London Smash",
+                date: "2026-12-31",
+                venue: "Main Hall",
+                active: false,
+                status: "past",
+                max_courts: 4,
+              },
+              is_admin: false,
+              is_club_member: false,
+              has_linked_player: false,
+              courts: [],
+              upcoming_matches: [],
+              waiting_players: [],
+              paused_players: [],
+              pairs: [],
+              history_total: 55,
+              history: [
+                {
+                  id: 550,
+                  court_number: 1,
+                  started_at: "2026-12-31T19:00:00Z",
+                  finished_at: "2026-12-31T19:15:00Z",
+                  cancelled: false,
+                  team1: [
+                    { id: 1, name: "Latest A", gender: "M", mu: null, skill_tier: "black" },
+                    { id: 2, name: "Latest B", gender: "F", mu: null, skill_tier: "red" },
+                  ],
+                  team2: [
+                    { id: 3, name: "Latest C", gender: "M", mu: null, skill_tier: "blue" },
+                    { id: 4, name: "Latest D", gender: "F", mu: null, skill_tier: "green" },
+                  ],
+                  team1_score: 21,
+                  team2_score: 18,
+                  winner_team: 1,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      if (url.includes(`/api/tracker/sessions/${sessionUuid}/history`)) {
+        const isPage2 = url.includes("page=2");
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: isPage2 ? 101 : 550,
+                  court_number: 2,
+                  started_at: "2026-12-31T18:00:00Z",
+                  finished_at: "2026-12-31T18:15:00Z",
+                  cancelled: false,
+                  team1: [
+                    {
+                      id: 10,
+                      name: isPage2 ? "Older Match Player" : "Latest A",
+                      gender: "F",
+                      mu: null,
+                      skill_tier: "black_diamond",
+                    },
+                    { id: 11, name: "Partner X", gender: "M", mu: null, skill_tier: "red" },
+                  ],
+                  team2: [
+                    { id: 12, name: "Opp Y", gender: "M", mu: null, skill_tier: "blue" },
+                    { id: 13, name: "Opp Z", gender: "F", mu: null, skill_tier: "green" },
+                  ],
+                  team1_score: 21,
+                  team2_score: 11,
+                  winner_team: 1,
+                },
+              ],
+              total: 55,
+              page: isPage2 ? 2 : 1,
+              page_size: 25,
+              total_pages: 3,
+              has_next: true,
+              has_previous: isPage2,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp([`/s/${sessionUuid}`]);
+    expect(await screen.findByText("55 played")).toBeInTheDocument();
+    const browseBtn = screen.getByRole("button", { name: /browse all/i });
+    fireEvent.click(browseBtn);
+
+    expect(await screen.findByText("Page 1 of 3")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^next$/i }));
+    expect(await screen.findByText("Older Match Player")).toBeInTheDocument();
+  });
 });
+
 
 

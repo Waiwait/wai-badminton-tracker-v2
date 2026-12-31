@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Link2,
   Pencil,
   Plus,
@@ -40,6 +42,9 @@ import { PaymentsTab } from "./PaymentsTab";
 
 type MembersTab = "players" | "accounts" | "payments";
 
+const PLAYERS_PAGE_SIZE = 25;
+const ACCOUNTS_PAGE_SIZE = 25;
+
 export function MembersPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -60,6 +65,10 @@ export function MembersPage() {
 
   const [search, setSearch] = useState("");
   const [genderFilter, setGenderFilter] = useState<"ALL" | Gender>("ALL");
+  const [playersPageNum, setPlayersPageNum] = useState(1);
+
+  const [accountSearch, setAccountSearch] = useState("");
+  const [accountsPageNum, setAccountsPageNum] = useState(1);
 
   // Add / Edit Player Modal state
   const [playerModalOpen, setPlayerModalOpen] = useState(false);
@@ -74,26 +83,90 @@ export function MembersPage() {
   const [reviewRole, setReviewRole] = useState<"member" | "admin">("member");
   const [reviewPlayerId, setReviewPlayerId] = useState<string>("");
 
-  const { data: players = [], isLoading: loadingPlayers } = useQuery({
-    queryKey: ["club", slug, "players"],
-    queryFn: () => listClubPlayers(slug),
+  const trimmedPlayerSearch = search.trim();
+  const trimmedAccountSearch = accountSearch.trim();
+
+  const {
+    data: playersPage,
+    isLoading: loadingPlayers,
+    isFetching: fetchingPlayers,
+  } = useQuery({
+    queryKey: [
+      "club",
+      slug,
+      "players",
+      trimmedPlayerSearch,
+      genderFilter,
+      playersPageNum,
+      PLAYERS_PAGE_SIZE,
+    ],
+    queryFn: () =>
+      listClubPlayers(slug, {
+        q: trimmedPlayerSearch || undefined,
+        gender: genderFilter === "ALL" ? undefined : genderFilter,
+        page: playersPageNum,
+        pageSize: PLAYERS_PAGE_SIZE,
+      }),
   });
 
-  const { data: memberships = [] } = useQuery({
-    queryKey: ["club", slug, "memberships"],
-    queryFn: () => listClubMemberships(slug),
+  const {
+    data: membershipsPage,
+    isLoading: loadingMemberships,
+    isFetching: fetchingMemberships,
+  } = useQuery({
+    queryKey: [
+      "club",
+      slug,
+      "memberships",
+      trimmedAccountSearch,
+      accountsPageNum,
+      ACCOUNTS_PAGE_SIZE,
+    ],
+    queryFn: () =>
+      listClubMemberships(slug, {
+        q: trimmedAccountSearch || undefined,
+        page: accountsPageNum,
+        pageSize: ACCOUNTS_PAGE_SIZE,
+      }),
   });
 
-  const pendingRequests = memberships.filter((m) => m.status === "pending");
-  const unlinkedPlayers = players.filter((p) => p.account_id === null);
+  const needsSeparatePendingQuery = Boolean(
+    membershipsPage &&
+      membershipsPage.pending_count > 0 &&
+      (membershipsPage.total_pages > 1 || Boolean(trimmedAccountSearch))
+  );
 
-  const filteredPlayers = players.filter((p) => {
-    if (genderFilter !== "ALL" && p.gender !== genderFilter) return false;
-    if (search.trim() && !p.name.toLowerCase().includes(search.trim().toLowerCase())) {
-      return false;
-    }
-    return true;
+  const { data: pendingMembershipsPage } = useQuery({
+    queryKey: ["club", slug, "memberships", "pending"],
+    queryFn: () => listClubMemberships(slug, { status: "pending", pageSize: 50 }),
+    enabled: needsSeparatePendingQuery,
   });
+
+  const { data: unlinkedPlayersPage } = useQuery({
+    queryKey: ["club", slug, "players", "unlinked"],
+    queryFn: () => listClubPlayers(slug, { unlinked: true, pageSize: 200 }),
+    enabled: reviewTarget !== null,
+  });
+
+  const players = playersPage?.items ?? [];
+  const totalPlayers = playersPage?.total ?? players.length;
+  const playersTotalPages = playersPage?.total_pages ?? 1;
+  const playersCurrentPage = playersPage?.page ?? playersPageNum;
+  const playersHasPrev = playersPage?.has_previous ?? playersCurrentPage > 1;
+  const playersHasNext = playersPage?.has_next ?? playersCurrentPage < playersTotalPages;
+
+  const memberships = membershipsPage?.items ?? [];
+  const totalMemberships = membershipsPage?.total ?? memberships.length;
+  const accountsTotalPages = membershipsPage?.total_pages ?? 1;
+  const accountsCurrentPage = membershipsPage?.page ?? accountsPageNum;
+  const accountsHasPrev = membershipsPage?.has_previous ?? accountsCurrentPage > 1;
+  const accountsHasNext = membershipsPage?.has_next ?? accountsCurrentPage < accountsTotalPages;
+
+  const pendingRequests = needsSeparatePendingQuery
+    ? (pendingMembershipsPage?.items ?? [])
+    : memberships.filter((m) => m.status === "pending");
+  const unlinkedPlayers = unlinkedPlayersPage?.items ?? [];
+  const hasActivePlayerFilter = Boolean(trimmedPlayerSearch) || genderFilter !== "ALL";
 
   const handleTabChange = (next: MembersTab) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -124,6 +197,7 @@ export function MembersPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "settings"] });
       setPlayerModalOpen(false);
       notify(editingPlayer ? "Player updated" : "Player added to members");
     },
@@ -137,6 +211,7 @@ export function MembersPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["club", slug, "players"] });
       queryClient.invalidateQueries({ queryKey: ["club", slug, "memberships"] });
+      queryClient.invalidateQueries({ queryKey: ["club", slug, "settings"] });
       notify("Player removed");
     },
     onError: (err) => {
@@ -369,7 +444,7 @@ export function MembersPage() {
                 : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
             )}
           >
-            Players ({players.length})
+            Players ({totalPlayers})
           </button>
           <button
             type="button"
@@ -383,7 +458,7 @@ export function MembersPage() {
                 : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
             )}
           >
-            Club Accounts ({memberships.length})
+            Club Accounts ({totalMemberships})
           </button>
           {(paymentsEnabled || tab === "payments") && (
             <button
@@ -414,7 +489,10 @@ export function MembersPage() {
                 type="search"
                 aria-label="Search players"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPlayersPageNum(1);
+                }}
                 placeholder="Search players by name..."
                 className="h-10 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-10 pr-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-600/15 dark:focus:ring-brand-400/20"
               />
@@ -425,7 +503,10 @@ export function MembersPage() {
                 <button
                   key={g}
                   type="button"
-                  onClick={() => setGenderFilter(g)}
+                  onClick={() => {
+                    setGenderFilter(g);
+                    setPlayersPageNum(1);
+                  }}
                   className={cn(
                     "rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
                     genderFilter === g
@@ -443,20 +524,20 @@ export function MembersPage() {
             <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 text-sm text-slate-400 dark:text-slate-500">
               Loading members...
             </div>
-          ) : filteredPlayers.length === 0 ? (
+          ) : players.length === 0 ? (
             <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
               <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
                 No players found
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {players.length === 0
+                {!hasActivePlayerFilter
                   ? "Add your first club player to get started."
                   : "Try adjusting your search or gender filter."}
               </p>
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
-              {filteredPlayers.map((player) => (
+              {players.map((player) => (
                 <div
                   key={player.id}
                   className="flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
@@ -510,54 +591,138 @@ export function MembersPage() {
               ))}
             </div>
           )}
+
+          {playersTotalPages > 1 && (
+            <nav
+              aria-label="Players pagination"
+              className="flex items-center justify-between gap-3 pt-1"
+            >
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                Page {playersCurrentPage} of {playersTotalPages}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!playersHasPrev || fetchingPlayers}
+                  onClick={() => setPlayersPageNum((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!playersHasNext || fetchingPlayers}
+                  onClick={() => setPlayersPageNum((p) => p + 1)}
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </nav>
+          )}
         </section>
       ) : tab === "accounts" ? (
-        <section className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
-          {memberships.map((m) => (
-            <div
-              key={m.id}
-              className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4"
-            >
-              <div className="min-w-0 space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-medium text-slate-900 dark:text-slate-100">
-                    {m.display_name || m.email}
-                  </span>
-                  <Badge
-                    tone={
-                      m.status === "approved"
-                        ? "brand"
-                        : m.status === "pending"
-                          ? "amber"
-                          : "rose"
-                    }
-                  >
-                    {m.status === "approved" ? m.role : m.status}
-                  </Badge>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {m.email}
-                  {m.linked_player ? ` · Player profile: ${m.linked_player.name}` : " · Not linked"}
-                </p>
-              </div>
+        <section className="space-y-4">
+          <div className="relative max-w-sm">
+            <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-slate-400 dark:text-slate-500" />
+            <input
+              type="search"
+              aria-label="Search club accounts"
+              value={accountSearch}
+              onChange={(e) => {
+                setAccountSearch(e.target.value);
+                setAccountsPageNum(1);
+              }}
+              placeholder="Search accounts by name or email..."
+              className="h-10 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/90 pl-10 pr-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-brand-600 dark:focus:border-brand-400 focus:outline-none focus:ring-4 focus:ring-brand-600/15 dark:focus:ring-brand-400/20"
+            />
+          </div>
 
-              {m.status === "approved" && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Button size="sm" variant="secondary" onClick={() => openReviewModal(m)}>
-                    <Link2 className="h-3.5 w-3.5" />
-                    Manage
-                  </Button>
-                  {m.role !== "owner" && m.account_id !== user?.id && (
+          {loadingMemberships ? (
+            <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-6 text-sm text-slate-400 dark:text-slate-500">
+              Loading accounts...
+            </div>
+          ) : memberships.length === 0 ? (
+            <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+              {trimmedAccountSearch ? "No matching club accounts." : "No club accounts yet."}
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
+              {memberships.map((m) => (
+                <div
+                  key={m.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-medium text-slate-900 dark:text-slate-100">
+                        {m.display_name || m.email}
+                      </span>
+                      <Badge
+                        tone={
+                          m.status === "approved"
+                            ? "brand"
+                            : m.status === "pending"
+                              ? "amber"
+                              : "rose"
+                        }
+                      >
+                        {m.status === "approved" ? m.role : m.status}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {m.email}
+                      {m.linked_player
+                        ? ` · Player profile: ${m.linked_player.name}`
+                        : " · Not linked"}
+                    </p>
+                  </div>
+
+                  {m.status === "approved" && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button size="sm" variant="secondary" onClick={() => openReviewModal(m)}>
+                        <Link2 className="h-3.5 w-3.5" />
+                        Manage
+                      </Button>
+                      {m.role !== "owner" && m.account_id !== user?.id && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={removeMemberMutation.isPending}
+                          onClick={() => {
+                            const label = m.display_name || m.email;
+                            const extra = m.linked_player
+                              ? ` Their linked player profile (${m.linked_player.name}) will stay in club members and be unlinked.`
+                              : "";
+                            if (window.confirm(`Remove ${label} from this club?${extra}`)) {
+                              removeMemberMutation.mutate(m.id);
+                            }
+                          }}
+                          aria-label={`Remove ${m.display_name || m.email}`}
+                          className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                  {m.status === "pending" && (
+                    <Button size="sm" onClick={() => openReviewModal(m)}>
+                      Review request
+                    </Button>
+                  )}
+                  {m.status === "rejected" && (
                     <Button
                       size="sm"
                       variant="ghost"
                       disabled={removeMemberMutation.isPending}
                       onClick={() => {
                         const label = m.display_name || m.email;
-                        const extra = m.linked_player
-                          ? ` Their linked player profile (${m.linked_player.name}) will stay in club members and be unlinked.`
-                          : "";
-                        if (window.confirm(`Remove ${label} from this club?${extra}`)) {
+                        if (window.confirm(`Remove declined request for ${label}?`)) {
                           removeMemberMutation.mutate(m.id);
                         }
                       }}
@@ -568,31 +733,42 @@ export function MembersPage() {
                     </Button>
                   )}
                 </div>
-              )}
-              {m.status === "pending" && (
-                <Button size="sm" onClick={() => openReviewModal(m)}>
-                  Review request
-                </Button>
-              )}
-              {m.status === "rejected" && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={removeMemberMutation.isPending}
-                  onClick={() => {
-                    const label = m.display_name || m.email;
-                    if (window.confirm(`Remove declined request for ${label}?`)) {
-                      removeMemberMutation.mutate(m.id);
-                    }
-                  }}
-                  aria-label={`Remove ${m.display_name || m.email}`}
-                  className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              )}
+              ))}
             </div>
-          ))}
+          )}
+
+          {accountsTotalPages > 1 && (
+            <nav
+              aria-label="Club accounts pagination"
+              className="flex items-center justify-between gap-3 pt-1"
+            >
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                Page {accountsCurrentPage} of {accountsTotalPages}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!accountsHasPrev || fetchingMemberships}
+                  onClick={() => setAccountsPageNum((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={!accountsHasNext || fetchingMemberships}
+                  onClick={() => setAccountsPageNum((p) => p + 1)}
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </nav>
+          )}
         </section>
       ) : (
         <PaymentsTab slug={slug} />

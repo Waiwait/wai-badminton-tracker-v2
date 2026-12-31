@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   History,
   LayoutGrid,
   Play,
@@ -25,6 +27,7 @@ import {
   disableCourt,
   finishMatch,
   generateQueue,
+  getSessionHistory,
   getSessionState,
   regenerateQueue,
   signUpForSession,
@@ -59,6 +62,8 @@ export function LiveSessionPage() {
   const [checkInOpen, setCheckInOpen] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentModalFallback, setPaymentModalFallback] = useState<SessionInfo | null>(null);
+  const [browseAllHistory, setBrowseAllHistory] = useState(false);
+  const [historyPageNum, setHistoryPageNum] = useState(1);
 
   const queryKey = ["session", uuid, "state"];
 
@@ -80,7 +85,21 @@ export function LiveSessionPage() {
     refetchIntervalInBackground: false,
   });
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey });
+  const {
+    data: pagedHistory,
+    isFetching: historyFetching,
+  } = useQuery({
+    queryKey: ["session", uuid, "history", historyPageNum, 25],
+    queryFn: () => getSessionHistory(uuid, { page: historyPageNum, pageSize: 25 }),
+    enabled: Boolean(uuid) && browseAllHistory,
+  });
+
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey });
+    if (browseAllHistory) {
+      queryClient.invalidateQueries({ queryKey: ["session", uuid, "history"] });
+    }
+  };
 
   const addCourtMutation = useMutation({
     mutationFn: () => addCourt(uuid),
@@ -646,79 +665,143 @@ export function LiveSessionPage() {
             </div>
 
             {/* Match History (visible on desktop or mobile 'history' tab) */}
-            <section className={cn("space-y-3", !showHistorySection && "hidden lg:block")}>
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Match history
-                </h2>
-                <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-                  {state.history.length} played
-                </span>
-              </div>
+            {(() => {
+              const historyTotal = state.history_total ?? state.history.length;
+              const hasOlderHistory = historyTotal > state.history.length;
+              const displayedHistory =
+                browseAllHistory && pagedHistory ? pagedHistory.items : state.history;
+              const historyCurrentPage = pagedHistory?.page ?? historyPageNum;
+              const historyTotalPages = pagedHistory?.total_pages ?? 1;
+              const historyHasPrev = pagedHistory?.has_previous ?? historyCurrentPage > 1;
+              const historyHasNext =
+                pagedHistory?.has_next ?? historyCurrentPage < historyTotalPages;
 
-              {state.history.length === 0 ? (
-                <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/80 dark:border-slate-800 p-6 text-center text-sm text-slate-500 dark:text-slate-400">
-                  Finished matches will appear here.
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
-                  {state.history.map((item) => (
-                    <div
-                      key={item.id}
-                      className={cn(
-                        "flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 text-sm",
-                        item.cancelled && "opacity-60"
+              return (
+                <section className={cn("space-y-3", !showHistorySection && "hidden lg:block")}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Match history
+                    </h2>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+                        {historyTotal} played
+                      </span>
+                      {hasOlderHistory && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setBrowseAllHistory((prev) => !prev);
+                            setHistoryPageNum(1);
+                          }}
+                        >
+                          {browseAllHistory ? "Latest 50" : "Browse all"}
+                        </Button>
                       )}
-                    >
-                      <div className="flex items-center gap-2">
-                        <Badge tone="neutral">C{item.court_number}</Badge>
-                        {item.cancelled && <Badge tone="amber">Cancelled</Badge>}
-                      </div>
-
-                      <div className="flex-1 flex flex-wrap items-center justify-between sm:justify-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
-                        <span
-                          className={cn(
-                            "flex flex-wrap items-center gap-1.5",
-                            item.winner_team === 1 && "font-semibold text-slate-900 dark:text-slate-100"
-                          )}
-                        >
-                          {item.team1.map((p, idx) => (
-                            <span key={p.id} className="inline-flex items-center gap-1.5">
-                              {idx > 0 && (
-                                <span className="text-slate-400 dark:text-slate-500">&amp;</span>
-                              )}
-                              <SkillTierIndicator tier={p.skill_tier} size="sm" />
-                              <span>{p.name}</span>
-                            </span>
-                          ))}
-                        </span>
-
-                        <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
-                          {item.team1_score} – {item.team2_score}
-                        </span>
-
-                        <span
-                          className={cn(
-                            "flex flex-wrap items-center gap-1.5",
-                            item.winner_team === 2 && "font-semibold text-slate-900 dark:text-slate-100"
-                          )}
-                        >
-                          {item.team2.map((p, idx) => (
-                            <span key={p.id} className="inline-flex items-center gap-1.5">
-                              {idx > 0 && (
-                                <span className="text-slate-400 dark:text-slate-500">&amp;</span>
-                              )}
-                              <SkillTierIndicator tier={p.skill_tier} size="sm" />
-                              <span>{p.name}</span>
-                            </span>
-                          ))}
-                        </span>
-                      </div>
                     </div>
-                  ))}
-                </div>
-              )}
-            </section>
+                  </div>
+
+                  {displayedHistory.length === 0 ? (
+                    <div className="rounded-2xl bg-white dark:bg-surface border border-slate-200/80 dark:border-slate-800 p-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                      Finished matches will appear here.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs overflow-hidden">
+                      {displayedHistory.map((item) => (
+                        <div
+                          key={item.id}
+                          className={cn(
+                            "flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 text-sm",
+                            item.cancelled && "opacity-60"
+                          )}
+                        >
+                          <div className="flex items-center gap-2">
+                            <Badge tone="neutral">C{item.court_number}</Badge>
+                            {item.cancelled && <Badge tone="amber">Cancelled</Badge>}
+                          </div>
+
+                          <div className="flex-1 flex flex-wrap items-center justify-between sm:justify-center gap-x-3 gap-y-1 text-slate-700 dark:text-slate-300">
+                            <span
+                              className={cn(
+                                "flex flex-wrap items-center gap-1.5",
+                                item.winner_team === 1 &&
+                                  "font-semibold text-slate-900 dark:text-slate-100"
+                              )}
+                            >
+                              {item.team1.map((p, idx) => (
+                                <span key={p.id} className="inline-flex items-center gap-1.5">
+                                  {idx > 0 && (
+                                    <span className="text-slate-400 dark:text-slate-500">&amp;</span>
+                                  )}
+                                  <SkillTierIndicator tier={p.skill_tier} size="sm" />
+                                  <span>{p.name}</span>
+                                </span>
+                              ))}
+                            </span>
+
+                            <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums">
+                              {item.team1_score} – {item.team2_score}
+                            </span>
+
+                            <span
+                              className={cn(
+                                "flex flex-wrap items-center gap-1.5",
+                                item.winner_team === 2 &&
+                                  "font-semibold text-slate-900 dark:text-slate-100"
+                              )}
+                            >
+                              {item.team2.map((p, idx) => (
+                                <span key={p.id} className="inline-flex items-center gap-1.5">
+                                  {idx > 0 && (
+                                    <span className="text-slate-400 dark:text-slate-500">&amp;</span>
+                                  )}
+                                  <SkillTierIndicator tier={p.skill_tier} size="sm" />
+                                  <span>{p.name}</span>
+                                </span>
+                              ))}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {browseAllHistory && historyTotalPages > 1 && (
+                    <nav
+                      aria-label="Session match history pagination"
+                      className="flex items-center justify-between gap-3 pt-1"
+                    >
+                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        Page {historyCurrentPage} of {historyTotalPages}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={!historyHasPrev || historyFetching}
+                          onClick={() => setHistoryPageNum((p) => Math.max(1, p - 1))}
+                        >
+                          <ChevronLeft className="h-4 w-4" />
+                          Previous
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={!historyHasNext || historyFetching}
+                          onClick={() => setHistoryPageNum((p) => p + 1)}
+                        >
+                          Next
+                          <ChevronRight className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </nav>
+                  )}
+                </section>
+              );
+            })()}
           </div>
 
           {/* Admin Sidebar (Desktop) / Mobile Players & Tools tabs */}

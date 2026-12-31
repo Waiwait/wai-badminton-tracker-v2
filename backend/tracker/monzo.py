@@ -6,6 +6,7 @@ import re
 import secrets
 import unicodedata
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from urllib import error as urllib_error
@@ -294,6 +295,36 @@ class WebhookProcessResult:
     player_session_id: int | None = None
 
 
+MONZO_IGNORED_RETENTION_DAYS = 30
+MONZO_MATCHED_RETENTION_DAYS = 180
+
+
+def prune_old_monzo_webhook_events(
+    club: Club | None = None,
+    *,
+    ignored_days: int = MONZO_IGNORED_RETENTION_DAYS,
+    matched_days: int = MONZO_MATCHED_RETENTION_DAYS,
+) -> int:
+    """Prune old Monzo webhook event logs so the table stays bounded over years of use."""
+    now = timezone.now()
+    ignored_cutoff = now - timedelta(days=ignored_days)
+    matched_cutoff = now - timedelta(days=matched_days)
+
+    qs = MonzoWebhookEvent.objects.all()
+    if club is not None:
+        qs = qs.filter(club=club)
+
+    noisy_statuses = (
+        MonzoWebhookEvent.Status.IGNORED,
+        MonzoWebhookEvent.Status.UNMATCHED,
+    )
+    deleted, _ = qs.filter(
+        Q(status__in=noisy_statuses, received_at__lt=ignored_cutoff)
+        | Q(received_at__lt=matched_cutoff)
+    ).delete()
+    return deleted
+
+
 def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcessResult:
     """
     Process an incoming Monzo webhook event for a specific club.
@@ -306,6 +337,7 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
     now = timezone.now()
     Club.objects.filter(pk=club.pk).update(monzo_last_webhook_at=now)
     club.monzo_last_webhook_at = now
+    prune_old_monzo_webhook_events(club=club)
 
     event_type = str(payload.get("type") or "").strip()[:64]
     raw_data = payload.get("data")
