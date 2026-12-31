@@ -1,11 +1,13 @@
 import hmac
 import json
+import math
+from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, F, Max, Prefetch, Q
+from django.db.models import Count, F, Max, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja import Router, Status
@@ -75,8 +77,10 @@ from .schemas import (
     ResetSigmaIn,
     ResetSigmaOut,
     SessionCreateIn,
+    SessionListOut,
     SessionOut,
     SessionPlayerOut,
+    SessionSignedUpPlayerOut,
     SessionStateOut,
     SessionSummaryOut,
     SessionUpdateIn,
@@ -93,6 +97,7 @@ from .services import (
     finish_match_service,
     generate_queue_candidates,
     get_club_today,
+    get_session_status,
     preview_inactive_players,
     regenerate_queue_candidate,
     remove_inactive_players,
@@ -171,6 +176,8 @@ def _serialize_club_settings(club: Club, request=None) -> ClubSettingsOut:
         played_against_weight=club.played_against_weight,
         gender_weight=club.gender_weight,
         skill_difference_weight=club.skill_difference_weight,
+        session_signups_enabled=club.session_signups_enabled,
+        payments_enabled=club.payments_enabled,
         monzo_payments_enabled=club.monzo_payments_enabled,
         monzo_username=club.monzo_username,
         default_session_price=club.default_session_price,
@@ -265,7 +272,36 @@ def update_club_settings(request, slug: str, payload: ClubSettingsUpdateIn):
         club.monzo_account_id = normalize_monzo_account_id(payload.monzo_account_id)
         updates.append("monzo_account_id")
 
+    # Cascading settings: session_signups_enabled -> payments_enabled -> monzo_payments_enabled
+    if payload.session_signups_enabled is not None:
+        club.session_signups_enabled = payload.session_signups_enabled
+        updates.append("session_signups_enabled")
+        if not club.session_signups_enabled:
+            if club.payments_enabled:
+                club.payments_enabled = False
+                updates.append("payments_enabled")
+            if club.monzo_payments_enabled:
+                club.monzo_payments_enabled = False
+                updates.append("monzo_payments_enabled")
+
+    if payload.payments_enabled is not None:
+        if payload.payments_enabled and not club.session_signups_enabled:
+            raise HttpError(
+                400,
+                "Enable future sessions & sign-ups before enabling payments.",
+            )
+        club.payments_enabled = payload.payments_enabled
+        updates.append("payments_enabled")
+        if not club.payments_enabled and club.monzo_payments_enabled:
+            club.monzo_payments_enabled = False
+            updates.append("monzo_payments_enabled")
+
     if payload.monzo_payments_enabled is not None:
+        if payload.monzo_payments_enabled and not club.payments_enabled:
+            raise HttpError(
+                400,
+                "Enable session payments before enabling Monzo.me payments.",
+            )
         club.monzo_payments_enabled = payload.monzo_payments_enabled
         updates.append("monzo_payments_enabled")
 
@@ -553,21 +589,22 @@ def _clean_session_venue(raw: str | None) -> str:
     return cleaned
 
 
-@router.get("/clubs/{slug}/sessions", auth=django_auth, response=list[SessionOut])
+@router.get("/clubs/{slug}/sessions", auth=django_auth, response=SessionListOut)
 def list_club_sessions(
     request,
     slug: str,
     scope: Literal["all", "upcoming", "past"] = "all",
+    page: int = 1,
+    page_size: int = 10,
 ):
     club, _ = require_club_member(request.user, slug)
     admin = is_club_admin(request.user, club)
     club_today = get_club_today(club)
 
-    player_sessions_prefetch = Prefetch(
-        "player_sessions",
-        queryset=PlayerSession.objects.select_related("player").order_by("player__name"),
-    )
-    qs = _sessions_with_counts(club).prefetch_related(player_sessions_prefetch)
+    bounded_page = max(1, page)
+    bounded_size = max(1, min(page_size, 50))
+
+    qs = _sessions_with_counts(club)
 
     if scope == "upcoming":
         qs = qs.filter(
@@ -580,20 +617,103 @@ def list_club_sessions(
     else:
         qs = qs.order_by("-active", "-date", "-id")
 
+    total = qs.count()
+    total_pages = max(1, math.ceil(total / bounded_size))
+    effective_page = min(bounded_page, total_pages)
+    offset = (effective_page - 1) * bounded_size
+    page_sessions = list(qs[offset : offset + bounded_size])
+
     viewer_player_id = (
         Player.objects.filter(club=club, account=request.user)
         .values_list("id", flat=True)
         .first()
     )
 
+    # Only load full rosters for non-past sessions on this page; past sessions only need the viewer's own row
+    non_past_ids: list[int] = []
+    past_ids: list[int] = []
+    for s in page_sessions:
+        if get_session_status(s, club_today=club_today) == "past":
+            past_ids.append(s.id)
+        else:
+            non_past_ids.append(s.id)
+
+    roster_by_session: dict[int, list[PlayerSession]] = defaultdict(list)
+    if non_past_ids:
+        for ps in (
+            PlayerSession.objects.filter(session_id__in=non_past_ids)
+            .select_related("player")
+            .order_by("player__name")
+        ):
+            roster_by_session[ps.session_id].append(ps)
+
+    viewer_past_ps_by_session: dict[int, PlayerSession] = {}
+    if past_ids and viewer_player_id is not None:
+        for ps in PlayerSession.objects.filter(
+            session_id__in=past_ids,
+            player_id=viewer_player_id,
+        ).select_related("player"):
+            viewer_past_ps_by_session[ps.session_id] = ps
+
+    items: list[SessionOut] = []
+    for s in page_sessions:
+        if s.id in roster_by_session or s.id in non_past_ids:
+            items.append(
+                serialize_session(
+                    s,
+                    viewer_player_id=viewer_player_id,
+                    is_admin=admin,
+                    club_today=club_today,
+                    prefetched_player_sessions=roster_by_session.get(s.id, []),
+                    include_roster=True,
+                )
+            )
+        else:
+            items.append(
+                serialize_session(
+                    s,
+                    viewer_player_id=viewer_player_id,
+                    is_admin=admin,
+                    club_today=club_today,
+                    include_roster=False,
+                    viewer_player_session=viewer_past_ps_by_session.get(s.id),
+                )
+            )
+
+    return SessionListOut(
+        items=items,
+        total=total,
+        page=effective_page,
+        page_size=bounded_size,
+        total_pages=total_pages,
+        has_next=effective_page < total_pages,
+        has_previous=effective_page > 1,
+    )
+
+
+@router.get(
+    "/sessions/{session_uuid}/roster",
+    auth=django_auth,
+    response=list[SessionSignedUpPlayerOut],
+)
+def get_session_roster(request, session_uuid: UUID):
+    session, _ = require_session_member(request.user, session_uuid)
+    admin = is_club_admin(request.user, session.club)
+    player_sessions = (
+        PlayerSession.objects.filter(session=session)
+        .select_related("player")
+        .order_by("player__name")
+    )
     return [
-        serialize_session(
-            s,
-            viewer_player_id=viewer_player_id,
-            is_admin=admin,
-            club_today=club_today,
+        SessionSignedUpPlayerOut(
+            player_id=ps.player_id,
+            name=ps.player.name,
+            gender=ps.player.gender,  # type: ignore[arg-type]
+            player_session_id=ps.id if admin else None,
+            paid=ps.paid if admin else None,
+            payment_method=ps.payment_method if admin else None,  # type: ignore[arg-type]
         )
-        for s in qs
+        for ps in player_sessions
     ]
 
 
@@ -605,13 +725,29 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
     if payload.max_players is not None and not (1 <= payload.max_players <= 500):
         raise HttpError(400, "max_players must be between 1 and 500.")
 
+    if not club.session_signups_enabled and not payload.active:
+        raise HttpError(
+            400,
+            "Enable future sessions & sign-ups in Club Settings to schedule upcoming sessions.",
+        )
+
     venue = _clean_session_venue(payload.venue)
-    if payload.price is not None:
-        session_price = parse_session_price(payload.price, field_name="price")
-    elif club.monzo_payments_enabled and club.default_session_price is not None:
-        session_price = club.default_session_price
+    signup_open = payload.signup_open if club.session_signups_enabled else False
+    max_players = payload.max_players if club.session_signups_enabled else None
+
+    if club.payments_enabled:
+        if payload.price is not None:
+            session_price = parse_session_price(payload.price, field_name="price")
+        elif club.default_session_price is not None:
+            session_price = club.default_session_price
+        else:
+            session_price = None
+        session_payments_enabled = not (
+            session_price is not None and session_price == Decimal("0.00")
+        )
     else:
         session_price = None
+        session_payments_enabled = False
 
     with transaction.atomic():
         session = Session.objects.create(
@@ -620,9 +756,10 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
             start_time=payload.start_time,
             venue=venue,
             active=payload.active,
-            signup_open=payload.signup_open,
-            max_players=payload.max_players,
+            signup_open=signup_open,
+            max_players=max_players,
             price=session_price,
+            payments_enabled=session_payments_enabled,
         )
         if payload.initial_courts > 0:
             Court.objects.bulk_create(
@@ -672,8 +809,15 @@ def update_club_session(request, slug: str, session_uuid: UUID, payload: Session
         session.max_players = payload.max_players
     if payload.clear_price:
         session.price = None
+        if not club.payments_enabled:
+            session.payments_enabled = False
     elif payload.price is not None:
-        session.price = parse_session_price(payload.price, field_name="price")
+        parsed_price = parse_session_price(payload.price, field_name="price")
+        session.price = parsed_price
+        if parsed_price is not None and parsed_price == Decimal("0.00"):
+            session.payments_enabled = False
+        elif club.payments_enabled:
+            session.payments_enabled = True
 
     with transaction.atomic():
         session.save()
@@ -751,14 +895,23 @@ def add_players_to_session(request, session_uuid: UUID, payload: AddSessionPlaye
     if len(club_players) != len(set(payload.player_ids)):
         raise HttpError(404, "One or more players were not found in this club.")
 
+    auto_paid = not session.payments_enabled
     results: list[SessionPlayerOut] = []
     with transaction.atomic():
         for player in club_players:
-            ps, created = PlayerSession.objects.get_or_create(session=session, player=player)
+            ps, created = PlayerSession.objects.get_or_create(
+                session=session,
+                player=player,
+                defaults={"paid": auto_paid},
+            )
             if not created and ps.pause:
                 ps.pause = False
                 ps.save(update_fields=["pause"])
-            if session.club.monzo_payments_enabled:
+            if (
+                session.payments_enabled
+                and session.club.payments_enabled
+                and session.club.monzo_payments_enabled
+            ):
                 ensure_payment_reference(ps)
             results.append(
                 SessionPlayerOut(
@@ -1038,6 +1191,8 @@ def get_club_payments(
     unpaid_only: bool = False,
 ):
     club, _ = require_club_admin(request.user, slug)
+    if not club.payments_enabled:
+        raise HttpError(403, "Payments are disabled for this club. Enable them in Club Settings.")
     return build_payment_report(club, year=year, month=month, unpaid_only=unpaid_only)
 
 
@@ -1048,6 +1203,8 @@ def get_club_payments(
 )
 def toggle_payment(request, slug: str, player_session_id: int):
     club, _ = require_club_admin(request.user, slug)
+    if not club.payments_enabled:
+        raise HttpError(403, "Payments are disabled for this club. Enable them in Club Settings.")
     ps = get_object_or_404(
         PlayerSession,
         id=player_session_id,

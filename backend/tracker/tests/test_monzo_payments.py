@@ -81,14 +81,39 @@ def test_monzo_settings_toggle_validation_and_secret_rotation(client):
     # Disabled by default
     initial = client.get("/api/tracker/clubs/london-smash/settings")
     assert initial.status_code == 200
+    assert initial.json()["session_signups_enabled"] is False
+    assert initial.json()["payments_enabled"] is False
     assert initial.json()["monzo_payments_enabled"] is False
     assert initial.json()["monzo_webhook_url"] is None
 
-    # Enabling without a monzo.me username is rejected
+    # Cascade validation: cannot enable payments without sign-ups, nor Monzo without payments
+    bad_pay = patch_json(
+        client,
+        "/api/tracker/clubs/london-smash/settings",
+        {"payments_enabled": True},
+    )
+    assert bad_pay.status_code == 400
+
+    bad_monzo_cascade = patch_json(
+        client,
+        "/api/tracker/clubs/london-smash/settings",
+        {
+            "session_signups_enabled": True,
+            "monzo_payments_enabled": True,
+            "monzo_username": "LondonSmashClub",
+        },
+    )
+    assert bad_monzo_cascade.status_code == 400
+
+    # Enabling Monzo without a monzo.me username is rejected
     bad = patch_json(
         client,
         "/api/tracker/clubs/london-smash/settings",
-        {"monzo_payments_enabled": True},
+        {
+            "session_signups_enabled": True,
+            "payments_enabled": True,
+            "monzo_payments_enabled": True,
+        },
     )
     assert bad.status_code == 400
 
@@ -97,6 +122,8 @@ def test_monzo_settings_toggle_validation_and_secret_rotation(client):
         client,
         "/api/tracker/clubs/london-smash/settings",
         {
+            "session_signups_enabled": True,
+            "payments_enabled": True,
             "monzo_payments_enabled": True,
             "monzo_username": "https://monzo.me/LondonSmashClub/",
             "default_session_price": "8.50",
@@ -104,6 +131,8 @@ def test_monzo_settings_toggle_validation_and_secret_rotation(client):
     )
     assert enabled.status_code == 200
     data = enabled.json()
+    assert data["session_signups_enabled"] is True
+    assert data["payments_enabled"] is True
     assert data["monzo_payments_enabled"] is True
     assert data["monzo_username"] == "LondonSmashClub"
     assert data["default_session_price"] == "8.50"
@@ -141,6 +170,35 @@ def test_monzo_settings_toggle_validation_and_secret_rotation(client):
         == 404
     )
 
+    # Turning off payments cascades off Monzo; turning off sign-ups cascades off both
+    turn_off_pay = patch_json(
+        client,
+        "/api/tracker/clubs/london-smash/settings",
+        {"payments_enabled": False},
+    )
+    assert turn_off_pay.status_code == 200
+    assert turn_off_pay.json()["session_signups_enabled"] is True
+    assert turn_off_pay.json()["payments_enabled"] is False
+    assert turn_off_pay.json()["monzo_payments_enabled"] is False
+
+    re_enable = patch_json(
+        client,
+        "/api/tracker/clubs/london-smash/settings",
+        {"payments_enabled": True, "monzo_payments_enabled": True},
+    )
+    assert re_enable.status_code == 200
+    assert re_enable.json()["monzo_payments_enabled"] is True
+
+    turn_off_signups = patch_json(
+        client,
+        "/api/tracker/clubs/london-smash/settings",
+        {"session_signups_enabled": False},
+    )
+    assert turn_off_signups.status_code == 200
+    assert turn_off_signups.json()["session_signups_enabled"] is False
+    assert turn_off_signups.json()["payments_enabled"] is False
+    assert turn_off_signups.json()["monzo_payments_enabled"] is False
+
     # Other club admin cannot rotate or view events
     client.force_login(other_owner)
     assert (
@@ -158,8 +216,17 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     future_day = timezone.localdate() + timedelta(days=2)
     next_day = future_day + timedelta(days=1)
 
-    # 1. When Monzo payments are disabled, session has no price and signup has no viewer_payment
+    # 1. With sign-ups enabled but payments disabled, session has payments_enabled=False,
+    #    no price/viewer_payment, auto-marks players paid=True, and still allows self-cancel
     client.force_login(owner)
+    assert (
+        patch_json(
+            client,
+            "/api/tracker/clubs/smash/settings",
+            {"session_signups_enabled": True},
+        ).status_code
+        == 200
+    )
     s_disabled = post_json(
         client,
         "/api/tracker/clubs/smash/sessions",
@@ -167,6 +234,7 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     )
     assert s_disabled.status_code == 201
     assert s_disabled.json()["price"] is None
+    assert s_disabled.json()["payments_enabled"] is False
     assert s_disabled.json()["monzo_payments_enabled"] is False
 
     client.force_login(alice_acc)
@@ -175,17 +243,29 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     )
     assert signup_disabled.status_code == 201
     assert signup_disabled.json()["viewer_payment"] is None
+    disabled_ps = PlayerSession.objects.get(
+        session__uuid=s_disabled.json()["uuid"], player=alice_player
+    )
+    assert disabled_ps.paid is True
+    assert disabled_ps.pause is True
+    # Auto-paid non-payment session still allows self-cancellation
+    assert client.delete(f"/api/tracker/sessions/{s_disabled.json()['uuid']}/signup").status_code == 200
 
-    # 2. Enable Monzo payments with default price £8.50
+    # 2. Enable payments + Monzo payments with default price £8.50
     client.force_login(owner)
-    patch_json(
-        client,
-        "/api/tracker/clubs/smash/settings",
-        {
-            "monzo_payments_enabled": True,
-            "monzo_username": "smashclub",
-            "default_session_price": "8.50",
-        },
+    assert (
+        patch_json(
+            client,
+            "/api/tracker/clubs/smash/settings",
+            {
+                "session_signups_enabled": True,
+                "payments_enabled": True,
+                "monzo_payments_enabled": True,
+                "monzo_username": "smashclub",
+                "default_session_price": "8.50",
+            },
+        ).status_code
+        == 200
     )
 
     # New session without explicit price inherits default £8.50
@@ -196,6 +276,7 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     )
     assert s_default.status_code == 201
     assert s_default.json()["price"] == "8.50"
+    assert s_default.json()["payments_enabled"] is True
     session_uuid = s_default.json()["uuid"]
 
     # Explicit price override (£10.00) and free session (£0.00) both respected
@@ -243,7 +324,7 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     # Bob signs up too -> Alice does NOT see Bob's paid status on roster, only admin does
     client.force_login(bob_acc)
     post_json(client, f"/api/tracker/sessions/{session_uuid}/signup")
-    bob_sessions = client.get("/api/tracker/clubs/smash/sessions?scope=upcoming").json()
+    bob_sessions = client.get("/api/tracker/clubs/smash/sessions?scope=upcoming").json()["items"]
     target_for_bob = next(s for s in bob_sessions if s["uuid"] == session_uuid)
     assert all(p["paid"] is None for p in target_for_bob["signed_up_players"])
 
@@ -267,7 +348,7 @@ def test_session_price_defaults_signup_monzo_link_and_manual_payment_integration
     assert toggled.json()["paid_at"] is not None
 
     client.force_login(alice_acc)
-    alice_sessions = client.get("/api/tracker/clubs/smash/sessions?scope=upcoming").json()
+    alice_sessions = client.get("/api/tracker/clubs/smash/sessions?scope=upcoming").json()["items"]
     alice_s = next(s for s in alice_sessions if s["uuid"] == session_uuid)
     assert alice_s["viewer_payment"]["status"] == "paid"
     assert alice_s["viewer_payment"]["monzo_me_url"] is None
@@ -308,6 +389,8 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
         client,
         "/api/tracker/clubs/club-a/settings",
         {
+            "session_signups_enabled": True,
+            "payments_enabled": True,
             "monzo_payments_enabled": True,
             "monzo_username": "cluba",
             "default_session_price": "7.50",
@@ -327,6 +410,8 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
         client,
         "/api/tracker/clubs/club-b/settings",
         {
+            "session_signups_enabled": True,
+            "payments_enabled": True,
             "monzo_payments_enabled": True,
             "monzo_username": "clubb",
             "default_session_price": "7.50",
@@ -544,10 +629,18 @@ def test_central_monzo_webhook_matching_idempotency_csrf_and_isolation(client):
 def test_monzo_developer_api_webhook_registration_and_disconnect(client):
     club, owner = _setup_club_with_owner("smash", "owner@smash.com")
     client.force_login(owner)
-    patch_json(
-        client,
-        "/api/tracker/clubs/smash/settings",
-        {"monzo_payments_enabled": True, "monzo_username": "smashclub"},
+    assert (
+        patch_json(
+            client,
+            "/api/tracker/clubs/smash/settings",
+            {
+                "session_signups_enabled": True,
+                "payments_enabled": True,
+                "monzo_payments_enabled": True,
+                "monzo_username": "smashclub",
+            },
+        ).status_code
+        == 200
     )
     club.refresh_from_db()
     expected_url = (
@@ -620,10 +713,18 @@ def test_monzo_developer_api_webhook_registration_and_disconnect(client):
 def test_monzo_register_webhook_requires_account_id_when_multiple_accounts(client):
     _, owner = _setup_club_with_owner("smash", "owner@smash.com")
     client.force_login(owner)
-    patch_json(
-        client,
-        "/api/tracker/clubs/smash/settings",
-        {"monzo_payments_enabled": True, "monzo_username": "smashclub"},
+    assert (
+        patch_json(
+            client,
+            "/api/tracker/clubs/smash/settings",
+            {
+                "session_signups_enabled": True,
+                "payments_enabled": True,
+                "monzo_payments_enabled": True,
+                "monzo_username": "smashclub",
+            },
+        ).status_code
+        == 200
     )
 
     def fake_urlopen(req, timeout=12):
@@ -687,14 +788,19 @@ def test_deterministic_reference_persists_across_resignup_and_matches_variants_a
     )
 
     client.force_login(owner)
-    patch_json(
-        client,
-        "/api/tracker/clubs/smash/settings",
-        {
-            "monzo_payments_enabled": True,
-            "monzo_username": "smashclub",
-            "default_session_price": "8.00",
-        },
+    assert (
+        patch_json(
+            client,
+            "/api/tracker/clubs/smash/settings",
+            {
+                "session_signups_enabled": True,
+                "payments_enabled": True,
+                "monzo_payments_enabled": True,
+                "monzo_username": "smashclub",
+                "default_session_price": "8.00",
+            },
+        ).status_code
+        == 200
     )
     future_day = timezone.localdate() + timedelta(days=3)
     session_resp = post_json(

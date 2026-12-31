@@ -68,13 +68,21 @@ class ClubAdmin(admin.ModelAdmin):
     list_display = (
         "name",
         "slug",
-        "max_courts",
-        "timezone",
+        "is_admin_club",
+        "invite_enabled",
+        "session_signups_enabled",
+        "payments_enabled",
         "monzo_payments_enabled",
         "default_session_price",
         "created_at",
     )
-    list_filter = ("monzo_payments_enabled",)
+    list_filter = (
+        "is_admin_club",
+        "invite_enabled",
+        "session_signups_enabled",
+        "payments_enabled",
+        "monzo_payments_enabled",
+    )
     search_fields = ("name", "slug", "monzo_username")
     prepopulated_fields = {"slug": ("name",)}
 

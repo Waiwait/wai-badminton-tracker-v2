@@ -425,7 +425,7 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
                 player_session_id=matched_ps.id if matched_ps else None,
             )
 
-        if not club.monzo_payments_enabled:
+        if not club.payments_enabled or not club.monzo_payments_enabled:
             return _record_event(
                 MonzoWebhookEvent.Status.IGNORED,
                 "Monzo payments are currently disabled for this club.",
@@ -500,7 +500,7 @@ def process_monzo_webhook(club: Club, payload: dict[str, Any]) -> WebhookProcess
             )
 
         session_price = matched_ps.session.price
-        if session_price is None or session_price <= Decimal("0.00"):
+        if not matched_ps.session.payments_enabled or session_price is None or session_price <= Decimal("0.00"):
             return _record_event(
                 MonzoWebhookEvent.Status.IGNORED,
                 "Matched session has no positive price configured.",

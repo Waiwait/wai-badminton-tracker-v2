@@ -21,7 +21,7 @@ from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import Account, EmailLoginChallenge
+from .models import Account, Club, ClubMembership, EmailLoginChallenge
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +234,54 @@ def _send_login_email(*, to_email: str, code: str, verify_url: str, expiry_minut
         ) from exc
 
 
-def request_email_login(raw_email: str, app_base_url: str) -> tuple[EmailLoginChallenge, int]:
+def resolve_active_invite_club(invite_token: str | None) -> Club | None:
+    """Resolve an active club invite token, or raise 404 if a non-empty token is invalid/disabled."""
+    if invite_token is None:
+        return None
+    cleaned = invite_token.strip()
+    if not cleaned:
+        return None
+    club = Club.objects.filter(invite_token=cleaned, invite_enabled=True).first()
+    if club is None:
+        raise AuthServiceError(
+            404,
+            "This invite link is invalid or has been disabled.",
+            "invalid_invite",
+        )
+    return club
+
+
+def redeem_club_invite(account: Account, club: Club) -> ClubMembership:
+    """
+    Auto-approve an account into a club via its invite link.
+    If the club is the seeded 'admins' club, also grant club creation permission.
+    """
+    with transaction.atomic():
+        membership, created = ClubMembership.objects.get_or_create(
+            club=club,
+            account=account,
+            defaults={
+                "role": ClubMembership.Role.MEMBER,
+                "status": ClubMembership.Status.APPROVED,
+            },
+        )
+        if not created and membership.status != ClubMembership.Status.APPROVED:
+            membership.status = ClubMembership.Status.APPROVED
+            membership.save(update_fields=["status", "updated_at"])
+
+        if club.is_admin_club and not account.can_create_clubs:
+            account.can_create_clubs = True
+            account.save(update_fields=["can_create_clubs"])
+
+    return membership
+
+
+def request_email_login(
+    raw_email: str,
+    app_base_url: str,
+    *,
+    invite_token: str | None = None,
+) -> tuple[EmailLoginChallenge, int]:
     """Create a single-use magic-link + 6-digit code challenge and email it."""
     if not is_email_login_enabled():
         raise AuthServiceError(
@@ -244,6 +291,19 @@ def request_email_login(raw_email: str, app_base_url: str) -> tuple[EmailLoginCh
         )
 
     email = normalize_email(raw_email)
+    invite_club = resolve_active_invite_club(invite_token)
+
+    existing_account = Account.objects.filter(email__iexact=email).first()
+    if existing_account is not None:
+        if not existing_account.is_active:
+            raise AuthServiceError(403, "This account has been disabled.", "account_disabled")
+    elif invite_club is None:
+        raise AuthServiceError(
+            403,
+            "No account found for this email. Ask your club organizer for an invite link to sign up.",
+            "invite_required",
+        )
+
     now = timezone.now()
     expiry_minutes = getattr(settings, "EMAIL_LOGIN_EXPIRY_MINUTES", 15)
     cooldown_seconds = getattr(settings, "EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS", 30)
@@ -277,6 +337,7 @@ def request_email_login(raw_email: str, app_base_url: str) -> tuple[EmailLoginCh
         email=email,
         token_hash=_hash_secret("magic-token", raw_token),
         code_hash=_hash_secret("otp-code", raw_code),
+        invite_club=invite_club,
         expires_at=now + timedelta(minutes=expiry_minutes),
     )
 
@@ -295,13 +356,25 @@ def request_email_login(raw_email: str, app_base_url: str) -> tuple[EmailLoginCh
     return challenge, expiry_minutes * 60
 
 
-def _get_or_create_verified_email_account(email: str) -> Account:
+def _get_or_create_verified_email_account(
+    email: str,
+    *,
+    invite_club: Club | None = None,
+) -> Account:
     normalized = normalize_email(email)
+    active_invite = invite_club if (invite_club is not None and invite_club.invite_enabled) else None
+
     account = Account.objects.filter(email__iexact=normalized).first()
     if account is None:
+        if active_invite is None:
+            raise AuthServiceError(
+                403,
+                "An active club invite link is required to create an account.",
+                "invite_required",
+            )
         try:
             with transaction.atomic():
-                return Account.objects.create_user(
+                account = Account.objects.create_user(
                     email=normalized,
                     password=None,
                     email_verified=True,
@@ -317,10 +390,14 @@ def _get_or_create_verified_email_account(email: str) -> Account:
     if not account.email_verified:
         account.email_verified = True
         account.save(update_fields=["email_verified"])
+
+    if active_invite is not None:
+        redeem_club_invite(account, active_invite)
+
     return account
 
 
-def verify_magic_link(raw_token: str) -> Account:
+def verify_magic_link(raw_token: str) -> tuple[Account, Club | None]:
     token = raw_token.strip()
     if not token:
         raise AuthServiceError(400, "Invalid or expired sign-in link.", "invalid_token")
@@ -331,37 +408,52 @@ def verify_magic_link(raw_token: str) -> Account:
     with transaction.atomic():
         challenge = (
             EmailLoginChallenge.objects.select_for_update()
+            .select_related("invite_club")
             .filter(token_hash=token_hash, consumed_at__isnull=True, expires_at__gt=now)
             .first()
         )
         if challenge is None:
             raise AuthServiceError(400, "Invalid or expired sign-in link.", "invalid_token")
 
-        account = _get_or_create_verified_email_account(challenge.email)
+        invite_club = (
+            challenge.invite_club
+            if challenge.invite_club is not None and challenge.invite_club.invite_enabled
+            else None
+        )
+        account = _get_or_create_verified_email_account(challenge.email, invite_club=invite_club)
         EmailLoginChallenge.objects.filter(
             email=challenge.email,
             consumed_at__isnull=True,
         ).update(consumed_at=now)
 
-    return account
+    return account, invite_club
 
 
-def verify_email_code(raw_email: str, raw_code: str) -> Account:
+def verify_email_code(
+    raw_email: str,
+    raw_code: str,
+    *,
+    invite_token: str | None = None,
+) -> tuple[Account, Club | None]:
     email = normalize_email(raw_email)
     clean_code = "".join(ch for ch in raw_code if ch not in " -")
     if len(clean_code) != 6 or not clean_code.isdigit():
         raise AuthServiceError(400, "Please enter the 6-digit verification code.", "invalid_code")
 
+    fallback_invite_club = resolve_active_invite_club(invite_token) if invite_token else None
+
     now = timezone.now()
     expected_hash = _hash_secret("otp-code", clean_code)
     max_attempts = getattr(settings, "EMAIL_LOGIN_MAX_CODE_ATTEMPTS", 5)
 
-    matched = False
+    matched_challenge: EmailLoginChallenge | None = None
     account: Account | None = None
+    redeemed_club: Club | None = None
 
     with transaction.atomic():
         active_challenges = list(
             EmailLoginChallenge.objects.select_for_update()
+            .select_related("invite_club")
             .filter(email=email, consumed_at__isnull=True, expires_at__gt=now)
             .order_by("-created_at")
         )
@@ -370,9 +462,10 @@ def verify_email_code(raw_email: str, raw_code: str) -> Account:
 
         for challenge in active_challenges:
             if hmac.compare_digest(challenge.code_hash, expected_hash):
-                matched = True
+                matched_challenge = challenge
+                break
 
-        if not matched:
+        if matched_challenge is None:
             for challenge in active_challenges:
                 challenge.attempt_count += 1
                 update_fields = ["attempt_count"]
@@ -381,16 +474,22 @@ def verify_email_code(raw_email: str, raw_code: str) -> Account:
                     update_fields.append("consumed_at")
                 challenge.save(update_fields=update_fields)
         else:
-            account = _get_or_create_verified_email_account(email)
+            candidate_club = matched_challenge.invite_club or fallback_invite_club
+            redeemed_club = (
+                candidate_club
+                if candidate_club is not None and candidate_club.invite_enabled
+                else None
+            )
+            account = _get_or_create_verified_email_account(email, invite_club=redeemed_club)
             EmailLoginChallenge.objects.filter(
                 email=email,
                 consumed_at__isnull=True,
             ).update(consumed_at=now)
 
-    if not matched or account is None:
+    if matched_challenge is None or account is None:
         raise AuthServiceError(400, "Invalid or expired sign-in code.", "invalid_code")
 
-    return account
+    return account, redeemed_club
 
 
 # ---- Google OAuth 2.0 (Authorization Code + PKCE S256) ----
@@ -545,8 +644,14 @@ def _link_google_identity_to_account(account: Account, identity: GoogleIdentity)
     return account
 
 
-def get_or_create_google_account(identity: GoogleIdentity) -> Account:
+def get_or_create_google_account(
+    identity: GoogleIdentity,
+    *,
+    invite_club: Club | None = None,
+) -> Account:
     normalized_email = normalize_email(identity.email)
+    active_invite = invite_club if (invite_club is not None and invite_club.invite_enabled) else None
+
     with transaction.atomic():
         account = Account.objects.filter(google_sub=identity.sub).first()
         if account is None:
@@ -554,6 +659,12 @@ def get_or_create_google_account(identity: GoogleIdentity) -> Account:
             if account is not None:
                 account = _link_google_identity_to_account(account, identity)
             else:
+                if active_invite is None:
+                    raise AuthServiceError(
+                        403,
+                        "No account found for this Google account. Ask your club organizer for an invite link to sign up.",
+                        "invite_required",
+                    )
                 try:
                     with transaction.atomic():
                         account = Account.objects.create_user(
@@ -576,5 +687,8 @@ def get_or_create_google_account(identity: GoogleIdentity) -> Account:
 
         if not account.is_active:
             raise AuthServiceError(403, "This account has been disabled.", "account_disabled")
+
+        if active_invite is not None:
+            redeem_club_invite(account, active_invite)
 
     return account

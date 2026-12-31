@@ -14,16 +14,19 @@ if [ -n "$DJANGO_SUPERUSER_EMAIL" ] && [ -n "$DJANGO_SUPERUSER_PASSWORD" ]; then
     python manage.py shell << 'EOF'
 import os
 from django.contrib.auth import get_user_model
+from accounts.models import ensure_superadmin_in_admins_club
 
 User = get_user_model()
 email = os.environ["DJANGO_SUPERUSER_EMAIL"].strip().lower()
 password = os.environ["DJANGO_SUPERUSER_PASSWORD"]
 
-if not User.objects.filter(email=email).exists():
-    User.objects.create_superuser(email=email, password=password)
+user = User.objects.filter(email=email).first()
+if user is None:
+    user = User.objects.create_superuser(email=email, password=password)
     print(f"Superuser '{email}' created.")
 else:
-    print(f"Superuser '{email}' already exists.")
+    ensure_superadmin_in_admins_club(user)
+    print(f"Superuser '{email}' already exists (ensured 'admins' club membership).")
 EOF
 fi
 

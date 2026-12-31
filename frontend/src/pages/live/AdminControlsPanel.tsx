@@ -13,7 +13,6 @@ import { ApiError } from "@/api/client";
 import {
   createPair,
   deletePair,
-  removePlayerFromSession,
   setPlayerPause,
   switchPlayers,
 } from "@/api/tracker";
@@ -63,18 +62,6 @@ export function AdminControlsPanel({
     },
     onError: (err) => {
       notify(err instanceof ApiError ? err.message : "Could not update player", "error");
-    },
-  });
-
-  const removeMutation = useMutation({
-    mutationFn: ({ playerId }: { playerId: number; name: string }) =>
-      removePlayerFromSession(sessionUuid, playerId),
-    onSuccess: (_, vars) => {
-      invalidate();
-      notify(`${vars.name} removed from session`);
-    },
-    onError: (err) => {
-      notify(err instanceof ApiError ? err.message : "Could not remove player", "error");
     },
   });
 
@@ -215,7 +202,9 @@ export function AdminControlsPanel({
 
               {state.waiting_players.length === 0 ? (
                 <p className="rounded-xl bg-slate-50 dark:bg-slate-900/60 px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                  No waiting players. Check in members from your roster.
+                  {state.paused_players.length > 0
+                    ? "No players waiting yet. Resume signed-up players below as they arrive."
+                    : "No waiting players. Check in members from your roster."}
                 </p>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800 max-h-80 overflow-y-auto">
@@ -243,19 +232,6 @@ export function AdminControlsPanel({
                         >
                           <Pause className="h-3.5 w-3.5" />
                         </button>
-                        {p.games_played === 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              removeMutation.mutate({ playerId: p.player_id, name: p.name })
-                            }
-                            title={`Remove ${p.name} from session`}
-                            aria-label={`Remove ${p.name} from session`}
-                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
                       </div>
                     </div>
                   ))}
@@ -269,7 +245,7 @@ export function AdminControlsPanel({
                 <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                   Paused ({state.paused_players.length})
                 </div>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 max-h-80 overflow-y-auto">
                   {state.paused_players.map((p) => (
                     <div
                       key={p.player_session_id}

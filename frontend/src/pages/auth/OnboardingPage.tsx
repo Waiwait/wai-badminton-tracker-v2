@@ -100,7 +100,7 @@ export function OnboardingPage() {
     }
   }
 
-  const memberships = user?.memberships ?? [];
+  const memberships = (user?.memberships ?? []).filter((m) => !m.club.is_admin_club);
 
   return (
     <div className="min-h-screen bg-canvas">

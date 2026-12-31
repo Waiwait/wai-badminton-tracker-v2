@@ -59,13 +59,23 @@ def test_auth_config_reflects_enabled_providers(client, settings):
 @pytest.mark.django_db
 def test_passwordless_email_code_login_logout_and_profile_update(client):
     mail.outbox.clear()
+    invite_club = Club.objects.create(name="Invite Club", slug="invite-club")
 
     # Invalid email rejected
     bad_email = post_json(client, "/api/accounts/email/request", {"email": "not-an-email"})
     assert bad_email.status_code == 400
 
-    # Request challenge
-    req_resp = post_json(client, "/api/accounts/email/request", {"email": "Owner@Example.com"})
+    # Unknown email without an invite link is blocked before any email is sent
+    blocked_resp = post_json(client, "/api/accounts/email/request", {"email": "Owner@Example.com"})
+    assert blocked_resp.status_code == 403
+    assert len(mail.outbox) == 0
+
+    # Request challenge with a valid club invite token
+    req_resp = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "Owner@Example.com", "invite_token": invite_club.invite_token},
+    )
     assert req_resp.status_code == 200
     assert req_resp.json()["status"] == "sent"
     assert len(mail.outbox) == 1
@@ -78,7 +88,9 @@ def test_passwordless_email_code_login_logout_and_profile_update(client):
 
     # Immediate resend hits cooldown
     resend_too_fast = post_json(
-        client, "/api/accounts/email/request", {"email": "owner@example.com"}
+        client,
+        "/api/accounts/email/request",
+        {"email": "owner@example.com", "invite_token": invite_club.invite_token},
     )
     assert resend_too_fast.status_code == 429
 
@@ -90,7 +102,7 @@ def test_passwordless_email_code_login_logout_and_profile_update(client):
     )
     assert wrong.status_code == 400
 
-    # Valid code signs in and creates verified passwordless account
+    # Valid code signs in, creates verified account, and auto-approves into invite club
     verify_resp = post_json(
         client,
         "/api/accounts/email/verify",
@@ -102,6 +114,11 @@ def test_passwordless_email_code_login_logout_and_profile_update(client):
     assert body["email_verified"] is True
     assert body["is_superuser"] is False
     assert body["can_create_clubs"] is False
+    assert body["invited_club_slug"] == "invite-club"
+    assert any(
+        m["club"]["slug"] == "invite-club" and m["status"] == "approved"
+        for m in body["memberships"]
+    )
 
     account = Account.objects.get(email="owner@example.com")
     assert not account.has_usable_password()
@@ -134,8 +151,13 @@ def test_passwordless_magic_link_and_expiry_and_bruteforce_lockout(client, setti
     settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
     settings.EMAIL_LOGIN_MAX_CODE_ATTEMPTS = 2
     mail.outbox.clear()
+    invite_club = Club.objects.create(name="Magic Club", slug="magic-club")
 
-    resp = post_json(client, "/api/accounts/email/request", {"email": "magic@example.com"})
+    resp = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "magic@example.com", "invite_token": invite_club.invite_token},
+    )
     assert resp.status_code == 200
     assert len(mail.outbox) == 1
 
@@ -149,11 +171,13 @@ def test_passwordless_magic_link_and_expiry_and_bruteforce_lockout(client, setti
     assert verify_resp.status_code == 200
     assert verify_resp.json()["email"] == "magic@example.com"
     assert verify_resp.json()["email_verified"] is True
+    assert verify_resp.json()["invited_club_slug"] == "magic-club"
 
     # Replay magic link fails
     assert post_json(client, "/api/accounts/email/verify", {"token": token}).status_code == 400
 
-    # Expired challenge cannot be verified
+    # Expired challenge cannot be verified (existing account signs in without invite token)
+    Account.objects.create_user(email="expired@example.com", password=None)
     mail.outbox.clear()
     post_json(client, "/api/accounts/email/request", {"email": "expired@example.com"})
     expired_match = re.search(r"https?://[^\s]+/auth/verify\?token=([A-Za-z0-9_\-%]+)", mail.outbox[0].body)
@@ -164,6 +188,7 @@ def test_passwordless_magic_link_and_expiry_and_bruteforce_lockout(client, setti
     assert post_json(client, "/api/accounts/email/verify", {"token": expired_token}).status_code == 400
 
     # Brute-force lockout invalidates challenge after max attempts
+    Account.objects.create_user(email="lockout@example.com", password=None)
     mail.outbox.clear()
     post_json(client, "/api/accounts/email/request", {"email": "lockout@example.com"})
     code = re.search(r"\b(\d{6})\b", mail.outbox[0].subject).group(1)
@@ -183,6 +208,8 @@ def test_passwordless_magic_link_and_expiry_and_bruteforce_lockout(client, setti
 
 @pytest.mark.django_db
 def test_google_oauth_start_callback_linking_and_security(client, settings, monkeypatch):
+    invite_club = Club.objects.create(name="Google Club", slug="google-club")
+
     # Unconfigured Google OAuth redirects to login error
     settings.GOOGLE_CLIENT_ID = ""
     settings.GOOGLE_CLIENT_SECRET = ""
@@ -210,8 +237,10 @@ def test_google_oauth_start_callback_linking_and_security(client, settings, monk
     assert "/login?error=google_state_mismatch" in bad_state["Location"]
     assert client.get("/api/accounts/me").status_code == 401
 
-    # Restart OAuth with a valid relative `next` path
-    start2 = client.get("/api/accounts/google/start?next=/onboarding")
+    # Restart OAuth with a valid club invite and relative `next` path
+    start2 = client.get(
+        f"/api/accounts/google/start?next=/onboarding&invite={invite_club.invite_token}"
+    )
     state2 = parse_qs(urlparse(start2["Location"]).query)["state"][0]
 
     fake_id_token = make_fake_id_token(
@@ -243,8 +272,13 @@ def test_google_oauth_start_callback_linking_and_security(client, settings, monk
     account = Account.objects.get(email="googleplayer@example.com")
     assert account.google_sub == "google-sub-12345"
     assert not account.has_usable_password()
+    assert ClubMembership.objects.filter(
+        club=invite_club,
+        account=account,
+        status=ClubMembership.Status.APPROVED,
+    ).exists()
 
-    # Existing email-only account seamlessly links google_sub on Google sign-in
+    # Existing email-only account seamlessly links google_sub on Google sign-in without invite
     client.post("/api/accounts/logout")
     existing = Account.objects.create_user(email="existing@example.com", password=None)
 
@@ -613,16 +647,18 @@ def test_global_admin_panel_access_controls_and_endpoints(client):
     assert demote.status_code == 200
     assert demote.json()["is_superuser"] is False
 
-    # Superadmin can list all clubs with summary metrics and owners
+    # Superadmin can list all clubs with summary metrics and owners (including seeded admins club)
     clubs_resp = client.get("/api/accounts/admin/clubs")
     assert clubs_resp.status_code == 200
     clubs_data = clubs_resp.json()
-    assert len(clubs_data) == 1
-    assert clubs_data[0]["slug"] == "ace-club"
-    assert clubs_data[0]["member_count"] == 2
-    assert clubs_data[0]["player_count"] == 1
-    assert clubs_data[0]["session_count"] == 0
-    assert clubs_data[0]["owners"] == ["creator@example.com"]
+    assert len(clubs_data) == 2
+    by_slug = {c["slug"]: c for c in clubs_data}
+    assert by_slug["admins"]["is_admin_club"] is True
+    assert by_slug["ace-club"]["is_admin_club"] is False
+    assert by_slug["ace-club"]["member_count"] == 2
+    assert by_slug["ace-club"]["player_count"] == 1
+    assert by_slug["ace-club"]["session_count"] == 0
+    assert by_slug["ace-club"]["owners"] == ["creator@example.com"]
 
 
 @pytest.mark.django_db
@@ -630,6 +666,7 @@ def test_brevo_http_api_email_delivery_and_error_handling(client, settings, monk
     settings.BREVO_API_KEY = "xkeysib-test-key"
     settings.DEFAULT_FROM_EMAIL = "Wai Badminton Tracker <clubsender@gmail.com>"
     settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
+    invite_club = Club.objects.create(name="Brevo Club", slug="brevo-club")
 
     captured: dict = {}
 
@@ -653,7 +690,11 @@ def test_brevo_http_api_email_delivery_and_error_handling(client, settings, monk
 
     monkeypatch.setattr("accounts.auth_services.urllib_request.urlopen", fake_urlopen)
 
-    resp = post_json(client, "/api/accounts/email/request", {"email": "Player@Example.com"})
+    resp = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "Player@Example.com", "invite_token": invite_club.invite_token},
+    )
     assert resp.status_code == 200
     assert captured["url"] == "https://api.brevo.com/v3/smtp/email"
     assert captured["headers"]["api-key"] == "xkeysib-test-key"
@@ -667,7 +708,11 @@ def test_brevo_http_api_email_delivery_and_error_handling(client, settings, monk
 
     # Bare sender email (without display name) also parses cleanly
     settings.DEFAULT_FROM_EMAIL = "bare-sender@gmail.com"
-    resp2 = post_json(client, "/api/accounts/email/request", {"email": "player2@example.com"})
+    resp2 = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "player2@example.com", "invite_token": invite_club.invite_token},
+    )
     assert resp2.status_code == 200
     assert captured["body"]["sender"] == {
         "name": "Wai Badminton Tracker",
@@ -676,7 +721,11 @@ def test_brevo_http_api_email_delivery_and_error_handling(client, settings, monk
 
     # Unconfigured localhost sender fails fast with 503 and cleans up challenge
     settings.DEFAULT_FROM_EMAIL = "Wai Badminton Tracker <noreply@localhost>"
-    bad_sender = post_json(client, "/api/accounts/email/request", {"email": "player3@example.com"})
+    bad_sender = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "player3@example.com", "invite_token": invite_club.invite_token},
+    )
     assert bad_sender.status_code == 503
     assert not EmailLoginChallenge.objects.filter(email="player3@example.com").exists()
 
@@ -688,6 +737,7 @@ def test_emails_cannot_clash_across_case_or_providers(client, settings, monkeypa
     settings.GOOGLE_CLIENT_ID = "test-google-client-id"
     settings.GOOGLE_CLIENT_SECRET = "test-google-client-secret"
     settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
+    invite_club = Club.objects.create(name="Identity Club", slug="identity-club")
 
     # 1. Direct model creation normalizes email to lowercase and blocks case-insensitive duplicates
     first = Account.objects.create(email="  MixedCase@Example.COM  ")
@@ -701,7 +751,7 @@ def test_emails_cannot_clash_across_case_or_providers(client, settings, monkeypa
         Account.objects.bulk_create([Account(email="MixedCase@Example.com")])
 
     # 2. Google login followed by passwordless email login with different casing hits the SAME account
-    start = client.get("/api/accounts/google/start")
+    start = client.get(f"/api/accounts/google/start?invite={invite_club.invite_token}")
     state = parse_qs(urlparse(start["Location"]).query)["state"][0]
     google_id_token = make_fake_id_token(
         {
@@ -723,7 +773,7 @@ def test_emails_cannot_clash_across_case_or_providers(client, settings, monkeypa
     google_account_id = client.get("/api/accounts/me").json()["id"]
     client.post("/api/accounts/logout")
 
-    # Now sign in via email code using different casing
+    # Now sign in via email code using different casing (no invite needed for existing account)
     mail.outbox.clear()
     req_resp = post_json(client, "/api/accounts/email/request", {"email": "ALICE.PLAYER@GMAIL.COM"})
     assert req_resp.status_code == 200
@@ -917,3 +967,194 @@ def test_deleting_linked_player_removes_link_but_keeps_membership(client):
     members = client.get("/api/accounts/clubs/net-club/memberships").json()
     member_entry = next(m for m in members if m["id"] == member_m.id)
     assert member_entry["linked_player"] is None
+
+
+@pytest.mark.django_db
+def test_invite_only_signup_blocks_uninvited_and_auto_approves_club_invites(
+    client, settings, monkeypatch
+):
+    settings.GOOGLE_CLIENT_ID = "test-google-client-id"
+    settings.GOOGLE_CLIENT_SECRET = "test-google-client-secret"
+    settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
+    mail.outbox.clear()
+
+    owner = Account.objects.create_user(email="club-owner@example.com", password=None)
+    club = Club.objects.create(name="East Smash", slug="east-smash")
+    other_club = Club.objects.create(name="West Smash", slug="west-smash")
+    ClubMembership.objects.create(
+        club=club,
+        account=owner,
+        role=ClubMembership.Role.OWNER,
+        status=ClubMembership.Status.APPROVED,
+    )
+
+    # 1. Unknown email without invite is rejected with 403 and sends ZERO emails
+    no_invite_email = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "stranger@example.com"},
+    )
+    assert no_invite_email.status_code == 403
+    assert len(mail.outbox) == 0
+    assert not Account.objects.filter(email="stranger@example.com").exists()
+
+    # 2. Unknown Google account without invite redirects to invite_required and creates ZERO accounts
+    start_no_invite = client.get("/api/accounts/google/start")
+    state_no_invite = parse_qs(urlparse(start_no_invite["Location"]).query)["state"][0]
+    stranger_token = make_fake_id_token(
+        {
+            "iss": "https://accounts.google.com",
+            "aud": "test-google-client-id",
+            "exp": int(time.time()) + 3600,
+            "sub": "google-stranger-sub",
+            "email": "google-stranger@example.com",
+            "email_verified": True,
+            "name": "Stranger",
+        }
+    )
+    monkeypatch.setattr(
+        "accounts.api.exchange_google_code",
+        lambda **kwargs: {"id_token": stranger_token, "access_token": "tok"},
+    )
+    cb_no_invite = client.get(f"/api/accounts/google/callback?code=abc&state={state_no_invite}")
+    assert cb_no_invite.status_code == 302
+    assert "/login?error=invite_required" in cb_no_invite["Location"]
+    assert not Account.objects.filter(email="google-stranger@example.com").exists()
+
+    # 3. Public invite preview endpoint returns club details
+    preview = client.get(f"/api/accounts/invites/{club.invite_token}")
+    assert preview.status_code == 200
+    assert preview.json() == {
+        "club_name": "East Smash",
+        "club_slug": "east-smash",
+        "is_admin_club": False,
+        "grants_club_creator": False,
+    }
+
+    # 4. Invited user signs up via Google -> auto-approved and redirected to club sessions
+    start_invited = client.get(f"/api/accounts/google/start?invite={club.invite_token}")
+    state_invited = parse_qs(urlparse(start_invited["Location"]).query)["state"][0]
+    cb_invited = client.get(f"/api/accounts/google/callback?code=abc&state={state_invited}")
+    assert cb_invited.status_code == 302
+    assert cb_invited["Location"].endswith("/c/east-smash/sessions")
+
+    me_data = client.get("/api/accounts/me").json()
+    assert me_data["email"] == "google-stranger@example.com"
+    assert me_data["can_create_clubs"] is False
+    assert any(
+        m["club"]["slug"] == "east-smash"
+        and m["status"] == "approved"
+        and m["role"] == "member"
+        for m in me_data["memberships"]
+    )
+
+    # 5. Joining another club via club code still uses the manual PENDING approval system
+    manual_join = client.post("/api/accounts/clubs/west-smash/join")
+    assert manual_join.status_code == 201
+    assert manual_join.json()["status"] == "pending"
+
+    # 6. Accepting another club's invite URL while signed in upgrades PENDING -> APPROVED
+    accept_resp = client.post(f"/api/accounts/invites/{other_club.invite_token}/accept")
+    assert accept_resp.status_code == 200
+    assert accept_resp.json()["invited_club_slug"] == "west-smash"
+    west_membership = next(
+        m for m in accept_resp.json()["memberships"] if m["club"]["slug"] == "west-smash"
+    )
+    assert west_membership["status"] == "approved"
+
+    # 7. Club admin can view, disable, re-enable, and rotate the invite link
+    client.force_login(owner)
+    inv_get = client.get("/api/accounts/clubs/east-smash/invite")
+    assert inv_get.status_code == 200
+    old_token = inv_get.json()["invite_token"]
+    assert old_token == club.invite_token
+    assert inv_get.json()["invite_enabled"] is True
+
+    # Disable blocks new signups
+    inv_disable = patch_json(
+        client,
+        "/api/accounts/clubs/east-smash/invite",
+        {"invite_enabled": False},
+    )
+    assert inv_disable.status_code == 200
+    assert inv_disable.json()["invite_enabled"] is False
+    assert client.get(f"/api/accounts/invites/{old_token}").status_code == 404
+    client.post("/api/accounts/logout")
+    disabled_email = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "blocked@example.com", "invite_token": old_token},
+    )
+    assert disabled_email.status_code == 404
+    assert len(mail.outbox) == 0
+
+    # Rotate invalidates old token and enables new token
+    client.force_login(owner)
+    patch_json(client, "/api/accounts/clubs/east-smash/invite", {"invite_enabled": True})
+    rotated = client.post("/api/accounts/clubs/east-smash/invite/rotate")
+    assert rotated.status_code == 200
+    new_token = rotated.json()["invite_token"]
+    assert new_token != old_token
+    assert client.get(f"/api/accounts/invites/{old_token}").status_code == 404
+    assert client.get(f"/api/accounts/invites/{new_token}").status_code == 200
+
+
+@pytest.mark.django_db
+def test_seeded_admins_club_grants_club_creator_access_via_invite(client, settings):
+    settings.EMAIL_LOGIN_RESEND_COOLDOWN_SECONDS = 0
+    mail.outbox.clear()
+
+    # Seeded admins club exists from migrations
+    admins_club = Club.objects.get(slug="admins")
+    assert admins_club.is_admin_club is True
+    assert admins_club.invite_enabled is True
+    assert admins_club.invite_token
+
+    # Creating a superuser automatically adds them as an approved owner of admins club
+    superadmin = Account.objects.create_superuser(email="root@example.com", password=None)
+    assert ClubMembership.objects.filter(
+        club=admins_club,
+        account=superadmin,
+        role=ClubMembership.Role.OWNER,
+        status=ClubMembership.Status.APPROVED,
+    ).exists()
+
+    # Superadmin can read and rotate the admins club invite link
+    client.force_login(superadmin)
+    inv_resp = client.get("/api/accounts/clubs/admins/invite")
+    assert inv_resp.status_code == 200
+    admins_token = inv_resp.json()["invite_token"]
+
+    # Manual join by club code is blocked for the admins club
+    regular = Account.objects.create_user(email="regular@example.com", password=None)
+    client.force_login(regular)
+    manual_admins_join = client.post("/api/accounts/clubs/admins/join")
+    assert manual_admins_join.status_code == 403
+
+    # New user signing up with the admins invite gets can_create_clubs=True and can create a club
+    client.post("/api/accounts/logout")
+    req = post_json(
+        client,
+        "/api/accounts/email/request",
+        {"email": "new-organiser@example.com", "invite_token": admins_token},
+    )
+    assert req.status_code == 200
+    code = re.search(r"\b(\d{6})\b", mail.outbox[0].subject).group(1)
+
+    verify = post_json(
+        client,
+        "/api/accounts/email/verify",
+        {"email": "new-organiser@example.com", "code": code},
+    )
+    assert verify.status_code == 200
+    assert verify.json()["can_create_clubs"] is True
+    assert verify.json()["invited_club_slug"] == "admins"
+
+    created_club = post_json(
+        client,
+        "/api/accounts/clubs",
+        {"name": "Organiser Club", "slug": "organiser-club"},
+    )
+    assert created_club.status_code == 201
+    assert created_club.json()["slug"] == "organiser-club"
+

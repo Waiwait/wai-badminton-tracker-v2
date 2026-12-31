@@ -23,6 +23,8 @@ const OAUTH_ERROR_MESSAGES: Record<string, string> = {
   google_unverified_email: "Your Google account must have a verified email address to sign in.",
   google_conflict: "This email is already linked to a different Google account.",
   account_disabled: "This account has been disabled. Contact a club administrator for help.",
+  invite_required: "No account found. Ask your club organizer for an invite link to sign up.",
+  invalid_invite: "That invite link is invalid or has been disabled.",
   google_failed: "Google sign-in could not be completed. Please try again.",
 };
 
@@ -74,14 +76,16 @@ function getPostLoginPath(account: Account, requestedNext: string | null): strin
   if (requestedNext && requestedNext.startsWith("/") && !requestedNext.startsWith("//")) {
     return requestedNext;
   }
-  const firstAdmin = account.memberships.find(
-    (m) => m.status === "approved" && (m.role === "owner" || m.role === "admin")
+  const regularMemberships = account.memberships.filter(
+    (m) => m.status === "approved" && !m.club.is_admin_club
   );
-  return firstAdmin ? `/c/${firstAdmin.club.slug}/sessions` : "/onboarding";
+  const firstAdmin = regularMemberships.find((m) => m.role === "owner" || m.role === "admin");
+  const firstClub = firstAdmin ?? regularMemberships[0];
+  return firstClub ? `/c/${firstClub.club.slug}/sessions` : "/onboarding";
 }
 
 export function AuthPage() {
-  const { user, adminClubs, setUser } = useAuth();
+  const { user, adminClubs, approvedClubs, setUser } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -123,10 +127,12 @@ export function AuthPage() {
   }, [resendCooldown]);
 
   if (user) {
-    const firstAdmin = adminClubs[0];
+    const firstRegular =
+      adminClubs.find((m) => !m.club.is_admin_club) ??
+      approvedClubs.find((m) => !m.club.is_admin_club);
     return (
       <Navigate
-        to={firstAdmin ? `/c/${firstAdmin.club.slug}/sessions` : "/onboarding"}
+        to={firstRegular ? `/c/${firstRegular.club.slug}/sessions` : "/onboarding"}
         replace
       />
     );
@@ -204,8 +210,8 @@ export function AuthPage() {
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400">
               {step === "verify"
-                ? `We sent a magic link and 6-digit code to ${email.trim()}.`
-                : "Passwordless sign-in for club organizers and members."}
+                ? `We sent a sign-in link and 6-digit code to ${email.trim()}.`
+                : "Courts, match rotations, and club nights in one place."}
             </p>
           </div>
         </div>
@@ -290,9 +296,11 @@ export function AuthPage() {
             </>
           ) : (
             <form onSubmit={handleVerifyCode} className="space-y-4">
-              <div className="rounded-xl bg-brand-50/70 dark:bg-brand-500/15 border border-brand-100 dark:border-brand-500/30 px-3.5 py-3 text-xs text-brand-900 dark:text-brand-200">
-                Click the magic link in your email to sign in instantly, or enter the 6-digit code
-                below.
+              <div className="rounded-xl bg-brand-50/70 dark:bg-brand-500/15 border border-brand-100 dark:border-brand-500/30 px-3.5 py-3 text-xs text-brand-900 dark:text-brand-200 space-y-1">
+                <p>Open the link in your email or enter the 6-digit code below.</p>
+                <p className="text-brand-800/80 dark:text-brand-300/85">
+                  Don&apos;t see it? Check your spam or junk folder.
+                </p>
               </div>
 
               <Input
@@ -357,7 +365,7 @@ export function AuthPage() {
         </div>
 
         <p className="text-center text-xs text-slate-500 dark:text-slate-400">
-          No password required — we&apos;ll automatically create your account on first sign-in.
+          New here? Ask your club organizer for an invite link.
         </p>
       </div>
     </main>

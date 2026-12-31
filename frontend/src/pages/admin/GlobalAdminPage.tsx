@@ -3,7 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Building2,
   CalendarDays,
+  Copy,
+  Link2,
   LogOut,
+  RefreshCw,
   Search,
   Shield,
   ShieldCheck,
@@ -12,7 +15,14 @@ import {
 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 
-import { listGlobalClubs, listGlobalUsers, updateGlobalUser } from "@/api/accounts";
+import {
+  getClubInvite,
+  listGlobalClubs,
+  listGlobalUsers,
+  rotateClubInvite,
+  updateClubInvite,
+  updateGlobalUser,
+} from "@/api/accounts";
 import { ApiError } from "@/api/client";
 import type { GlobalUserAdmin } from "@/api/types";
 import { Badge } from "@/components/ui/Badge";
@@ -62,6 +72,35 @@ export function GlobalAdminPage() {
     queryKey: ["admin", "clubs"],
     queryFn: () => listGlobalClubs(),
     enabled: isSuperadmin,
+  });
+
+  const { data: adminsInvite } = useQuery({
+    queryKey: ["club", "admins", "invite"],
+    queryFn: () => getClubInvite("admins"),
+    enabled: isSuperadmin,
+    retry: false,
+  });
+
+  const toggleAdminsInviteMutation = useMutation({
+    mutationFn: (enabled: boolean) => updateClubInvite("admins", enabled),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["club", "admins", "invite"], updated);
+      notify(updated.invite_enabled ? "Club creator invite link enabled" : "Invite link disabled");
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not update invite link", "error");
+    },
+  });
+
+  const rotateAdminsInviteMutation = useMutation({
+    mutationFn: () => rotateClubInvite("admins"),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["club", "admins", "invite"], updated);
+      notify("New club creator invite link generated (old link invalidated)");
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not rotate invite link", "error");
+    },
   });
 
   const updateUserMutation = useMutation({
@@ -253,6 +292,82 @@ export function GlobalAdminPage() {
             </p>
           </div>
         </section>
+
+        {/* Invite Club Creators Card (seeded 'admins' club) */}
+        {adminsInvite && (
+          <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 p-5 shadow-2xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                  <Link2 className="h-4 w-4" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Club creator invite link
+                    </h2>
+                    <Badge tone={adminsInvite.invite_enabled ? "brand" : "neutral"}>
+                      {adminsInvite.invite_enabled ? "Active" : "Disabled"}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Anyone who signs up through this link joins the{" "}
+                    <span className="font-mono">admins</span> club and can create their own clubs
+                    right away.
+                  </p>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none shrink-0">
+                <input
+                  type="checkbox"
+                  checked={adminsInvite.invite_enabled}
+                  disabled={toggleAdminsInviteMutation.isPending}
+                  onChange={(e) => toggleAdminsInviteMutation.mutate(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-400 cursor-pointer"
+                />
+                <span>Link enabled</span>
+              </label>
+            </div>
+
+            {adminsInvite.invite_enabled && adminsInvite.invite_url ? (
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <div className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 px-3 py-2 text-xs font-mono text-slate-700 dark:text-slate-300 truncate">
+                  {adminsInvite.invite_url}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(adminsInvite.invite_url!);
+                      notify("Club creator invite link copied");
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy link
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    loading={rotateAdminsInviteMutation.isPending}
+                    onClick={() => rotateAdminsInviteMutation.mutate()}
+                    title="Generate a new link and invalidate the previous one"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Rotate
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Turn the link back on above to invite new club organizers.
+              </p>
+            )}
+          </section>
+        )}
 
         {/* Tab Bar */}
         <div
@@ -491,9 +606,12 @@ export function GlobalAdminPage() {
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <h3 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {club.name}
-                        </h3>
+                        <div className="flex items-center gap-2">
+                          <h3 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {club.name}
+                          </h3>
+                          {club.is_admin_club && <Badge tone="amber">System</Badge>}
+                        </div>
                         <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
                           /c/{club.slug}
                         </p>

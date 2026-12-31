@@ -1,3 +1,4 @@
+import secrets
 from decimal import Decimal
 
 from django.conf import settings
@@ -6,6 +7,13 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Lower
 from django.utils import timezone
+
+ADMINS_CLUB_SLUG = "admins"
+ADMINS_CLUB_NAME = "Admins"
+
+
+def generate_invite_token() -> str:
+    return secrets.token_urlsafe(24)
 
 
 class AccountManager(BaseUserManager):
@@ -32,7 +40,9 @@ class AccountManager(BaseUserManager):
         if extra_fields.get("is_superuser") is not True:
             raise ValueError("Superuser must have is_superuser=True.")
 
-        return self.create_user(email=email, password=password, **extra_fields)
+        account = self.create_user(email=email, password=password, **extra_fields)
+        ensure_superadmin_in_admins_club(account)
+        return account
 
 
 class Account(AbstractBaseUser, PermissionsMixin):
@@ -87,6 +97,13 @@ class EmailLoginChallenge(models.Model):
     email = models.EmailField(db_index=True)
     token_hash = models.CharField(max_length=64, unique=True)
     code_hash = models.CharField(max_length=64)
+    invite_club = models.ForeignKey(
+        "Club",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="email_login_challenges",
+    )
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
     attempt_count = models.PositiveSmallIntegerField(default=0)
@@ -129,6 +146,24 @@ class Club(models.Model):
         help_text="Saved session locations shown in the session dropdown.",
     )
 
+    # Club invite link & system flags
+    invite_token = models.CharField(
+        max_length=64,
+        unique=True,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Reusable secret token for this club's invite URL.",
+    )
+    invite_enabled = models.BooleanField(
+        default=True,
+        help_text="Allow users to sign up and join immediately via this club's invite URL.",
+    )
+    is_admin_club = models.BooleanField(
+        default=False,
+        help_text="Special platform club whose invite links grant club creator access.",
+    )
+
     # Per-club matchmaking weights
     games_played_weight = models.PositiveIntegerField(
         default=25,
@@ -155,10 +190,20 @@ class Club(models.Model):
         help_text="Intra-team skill gap penalty weight",
     )
 
-    # Optional Monzo.me & webhook session payment settings
+    # Cascading feature settings: Future sessions & sign-ups -> Payments -> Monzo.me
+    session_signups_enabled = models.BooleanField(
+        default=False,
+        help_text="Enable scheduling future sessions and member self-sign-ups.",
+    )
+    payments_enabled = models.BooleanField(
+        default=False,
+        help_text="Enable the Payments tab and session fee tracking (requires sign-ups enabled).",
+    )
+
+    # Optional Monzo.me & webhook session payment settings (cascades under payments_enabled)
     monzo_payments_enabled = models.BooleanField(
         default=False,
-        help_text="Enable Monzo.me payment links and session pricing for sign-ups.",
+        help_text="Enable Monzo.me payment links and webhook confirmation (requires payments enabled).",
     )
     monzo_username = models.CharField(
         max_length=100,
@@ -172,7 +217,7 @@ class Club(models.Model):
         null=True,
         blank=True,
         validators=[MinValueValidator(Decimal("0.00")), MaxValueValidator(Decimal("9999.99"))],
-        help_text="Default session price in GBP when Monzo payments are enabled.",
+        help_text="Default session price in GBP when payments are enabled.",
     )
     monzo_webhook_secret = models.CharField(
         max_length=64,
@@ -204,8 +249,61 @@ class Club(models.Model):
     class Meta:
         ordering = ["name"]
 
+    def save(self, *args, **kwargs):
+        if self.invite_enabled and not self.invite_token:
+            self.invite_token = generate_invite_token()
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None and "invite_token" not in update_fields:
+                kwargs["update_fields"] = [*update_fields, "invite_token"]
+        return super().save(*args, **kwargs)
+
     def __str__(self) -> str:
         return self.name
+
+
+def ensure_admins_club() -> Club:
+    """Ensure the seeded special 'admins' club exists with an active invite token."""
+    club, _ = Club.objects.get_or_create(
+        slug=ADMINS_CLUB_SLUG,
+        defaults={
+            "name": ADMINS_CLUB_NAME,
+            "max_courts": 4,
+            "is_admin_club": True,
+            "invite_enabled": True,
+            "invite_token": generate_invite_token(),
+        },
+    )
+    updates: list[str] = []
+    if not club.is_admin_club:
+        club.is_admin_club = True
+        updates.append("is_admin_club")
+    if club.invite_enabled and not club.invite_token:
+        club.invite_token = generate_invite_token()
+        updates.append("invite_token")
+    if updates:
+        club.save(update_fields=updates)
+    return club
+
+
+def ensure_superadmin_in_admins_club(account: Account) -> "ClubMembership":
+    """Ensure a superuser is an approved owner of the special 'admins' club."""
+    club = ensure_admins_club()
+    membership, created = ClubMembership.objects.get_or_create(
+        club=club,
+        account=account,
+        defaults={
+            "role": ClubMembership.Role.OWNER,
+            "status": ClubMembership.Status.APPROVED,
+        },
+    )
+    if not created and (
+        membership.role != ClubMembership.Role.OWNER
+        or membership.status != ClubMembership.Status.APPROVED
+    ):
+        membership.role = ClubMembership.Role.OWNER
+        membership.status = ClubMembership.Status.APPROVED
+        membership.save(update_fields=["role", "status", "updated_at"])
+    return membership
 
 
 class ClubMembership(models.Model):

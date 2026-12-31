@@ -572,26 +572,43 @@ export function RosterPage() {
             <option value="F">Female</option>
           </Select>
 
-          <div className="grid grid-cols-2 gap-3">
-            <Input
-              label="Strength (μ)"
-              name="player_mu"
-              type="number"
-              step="0.5"
-              value={pMu}
-              onChange={(e) => setPMu(e.target.value)}
-              required
-            />
-            <Input
-              label="Uncertainty (σ)"
-              name="player_sigma"
-              type="number"
-              step="0.5"
-              min="0.5"
-              value={pSigma}
-              onChange={(e) => setPSigma(e.target.value)}
-              required
-            />
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <Input
+                label="Strength (μ)"
+                name="player_mu"
+                type="number"
+                step="0.5"
+                value={pMu}
+                onChange={(e) => setPMu(e.target.value)}
+                required
+              />
+              <Input
+                label="Uncertainty (σ)"
+                name="player_sigma"
+                type="number"
+                step="0.5"
+                min="0.5"
+                value={pSigma}
+                onChange={(e) => setPSigma(e.target.value)}
+                hint="Default 4.00 — higher adapts faster."
+                required
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 px-3 py-2 text-center text-[11px]">
+              <div>
+                <div className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums">10</div>
+                <div className="text-slate-500 dark:text-slate-400">Beginner</div>
+              </div>
+              <div className="border-x border-slate-200/70 dark:border-slate-800">
+                <div className="font-semibold text-brand-700 dark:text-brand-300 tabular-nums">25–30</div>
+                <div className="text-slate-500 dark:text-slate-400">Club average</div>
+              </div>
+              <div>
+                <div className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums">45–50</div>
+                <div className="text-slate-500 dark:text-slate-400">Best player</div>
+              </div>
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2">

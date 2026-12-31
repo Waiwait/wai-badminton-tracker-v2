@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUp,
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -18,11 +19,13 @@ import {
   Unlink,
   Upload,
   UserMinus,
+  UserPlus,
   Users,
   Webhook,
 } from "lucide-react";
 import { useParams } from "react-router-dom";
 
+import { getClubInvite, rotateClubInvite, updateClubInvite } from "@/api/accounts";
 import { ApiError } from "@/api/client";
 import {
   disconnectMonzoWebhook,
@@ -39,7 +42,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Field";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
-import { formatGbp } from "@/lib/utils";
+import { cn, formatGbp } from "@/lib/utils";
 import { ImportPlayersModal } from "./ImportPlayersModal";
 import { RemoveInactivePlayersModal } from "./RemoveInactivePlayersModal";
 import { ResetSigmaModal } from "./ResetSigmaModal";
@@ -62,6 +65,8 @@ interface SettingsFormState {
   played_against_weight: number;
   gender_weight: number;
   skill_difference_weight: number;
+  session_signups_enabled: boolean;
+  payments_enabled: boolean;
   monzo_payments_enabled: boolean;
   monzo_username: string;
   default_session_price: string;
@@ -141,6 +146,13 @@ const PRESETS: { name: string; subtitle: string; weights: Record<WeightKey, numb
 ];
 
 function settingsToForm(settings: ClubSettings): SettingsFormState {
+  const sessionSignupsEnabled = Boolean(
+    settings.session_signups_enabled || settings.payments_enabled || settings.monzo_payments_enabled
+  );
+  const paymentsEnabled = Boolean(
+    sessionSignupsEnabled && (settings.payments_enabled || settings.monzo_payments_enabled)
+  );
+  const monzoEnabled = Boolean(paymentsEnabled && settings.monzo_payments_enabled);
   return {
     name: settings.name,
     max_courts: settings.max_courts,
@@ -151,7 +163,9 @@ function settingsToForm(settings: ClubSettings): SettingsFormState {
     played_against_weight: settings.played_against_weight,
     gender_weight: settings.gender_weight,
     skill_difference_weight: settings.skill_difference_weight,
-    monzo_payments_enabled: Boolean(settings.monzo_payments_enabled),
+    session_signups_enabled: sessionSignupsEnabled,
+    payments_enabled: paymentsEnabled,
+    monzo_payments_enabled: monzoEnabled,
     monzo_username: settings.monzo_username ?? "",
     default_session_price: settings.default_session_price ?? "",
     monzo_account_id: settings.monzo_account_id ?? "",
@@ -192,6 +206,12 @@ export function SettingsPage() {
     queryFn: () => listClubPlayers(slug),
   });
 
+  const { data: clubInvite } = useQuery({
+    queryKey: ["club", slug, "invite"],
+    queryFn: () => getClubInvite(slug),
+    retry: false,
+  });
+
   const [form, setForm] = useState<SettingsFormState | null>(null);
   const [newVenue, setNewVenue] = useState("");
   const [venueError, setVenueError] = useState("");
@@ -224,6 +244,28 @@ export function SettingsPage() {
     }
   }, [settings]);
 
+  const toggleInviteMutation = useMutation({
+    mutationFn: (enabled: boolean) => updateClubInvite(slug, enabled),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["club", slug, "invite"], updated);
+      notify(updated.invite_enabled ? "Club invite link enabled" : "Club invite link disabled");
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not update invite link", "error");
+    },
+  });
+
+  const rotateInviteMutation = useMutation({
+    mutationFn: () => rotateClubInvite(slug),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["club", slug, "invite"], updated);
+      notify("Invite link rotated — previous link is no longer valid");
+    },
+    onError: (err) => {
+      notify(err instanceof ApiError ? err.message : "Could not rotate invite link", "error");
+    },
+  });
+
   const saveMutation = useMutation({
     mutationFn: () => {
       if (!form) throw new Error("Missing settings");
@@ -238,7 +280,10 @@ export function SettingsPage() {
         played_against_weight: form.played_against_weight,
         gender_weight: form.gender_weight,
         skill_difference_weight: form.skill_difference_weight,
-        monzo_payments_enabled: form.monzo_payments_enabled,
+        session_signups_enabled: form.session_signups_enabled,
+        payments_enabled: form.session_signups_enabled && form.payments_enabled,
+        monzo_payments_enabled:
+          form.session_signups_enabled && form.payments_enabled && form.monzo_payments_enabled,
         monzo_username: form.monzo_username,
         default_session_price: trimmedPrice ? trimmedPrice : undefined,
         clear_default_session_price: !trimmedPrice,
@@ -439,6 +484,82 @@ export function SettingsPage() {
         </div>
       </section>
 
+      {/* Member Invite Link */}
+      {clubInvite && (
+        <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
+                <UserPlus className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Member invite link
+                  </h2>
+                  <Badge tone={clubInvite.invite_enabled ? "brand" : "neutral"}>
+                    {clubInvite.invite_enabled ? "Active" : "Disabled"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Share this link in your club group so new players can sign up and join right
+                  away. Existing accounts can still request to join with your club code.
+                </p>
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer select-none shrink-0">
+              <input
+                type="checkbox"
+                name="invite_enabled"
+                checked={clubInvite.invite_enabled}
+                disabled={toggleInviteMutation.isPending}
+                onChange={(e) => toggleInviteMutation.mutate(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-400 cursor-pointer"
+              />
+              <span>Allow invite sign-ups</span>
+            </label>
+          </div>
+
+          {clubInvite.invite_enabled && clubInvite.invite_url ? (
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <div className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/70 px-3 py-2 text-xs font-mono text-slate-700 dark:text-slate-300 truncate">
+                {clubInvite.invite_url}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(clubInvite.invite_url!);
+                    notify("Invite link copied");
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy link
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  loading={rotateInviteMutation.isPending}
+                  onClick={() => rotateInviteMutation.mutate()}
+                  title="Generate a new invite URL (invalidates the old link)"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Rotate
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-200 dark:border-slate-700 px-3.5 py-2.5">
+              Invite link is currently disabled. Turn it on above to let new players join directly.
+            </p>
+          )}
+        </section>
+      )}
+
       {/* Session Locations */}
       <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-5">
         <div className="flex items-start gap-2.5">
@@ -533,78 +654,182 @@ export function SettingsPage() {
         )}
       </section>
 
-      {/* Monzo.me Session Payments (Optional) */}
+      {/* Cascading Sign-ups & Payments */}
       <section className="rounded-2xl bg-white dark:bg-surface border border-slate-200/90 dark:border-slate-800 shadow-2xs p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
-              <CreditCard className="h-4 w-4" />
-            </div>
-            <div>
+        <div className="flex items-start gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-50 dark:bg-brand-500/15 text-brand-700 dark:text-brand-300">
+            <CalendarDays className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Sign-ups &amp; payments
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Turn on advance scheduling first, then optionally enable payment tracking and Monzo.me
+              links.
+            </p>
+          </div>
+        </div>
+
+        {/* Step 1: Future sessions & sign-ups */}
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 p-4 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Monzo.me session payments
-                </h2>
-                <Badge tone={form.monzo_payments_enabled ? "brand" : "neutral"}>
-                  {form.monzo_payments_enabled ? "Enabled" : "Optional · Off"}
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Future sessions &amp; sign-ups
+                </h3>
+                <Badge tone={form.session_signups_enabled ? "brand" : "neutral"}>
+                  {form.session_signups_enabled ? "On" : "Off"}
                 </Badge>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Give signed-up members a pre-filled Monzo.me payment link with a unique reference,
-                and optionally auto-confirm payments via Monzo webhooks.
+                Schedule upcoming sessions with capacity limits so members can sign up in advance.
               </p>
             </div>
+
+            <label className="inline-flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-surface px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer select-none shrink-0">
+              <input
+                type="checkbox"
+                name="session_signups_enabled"
+                checked={form.session_signups_enabled}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setForm({
+                    ...form,
+                    session_signups_enabled: checked,
+                    payments_enabled: checked ? form.payments_enabled : false,
+                    monzo_payments_enabled: checked ? form.monzo_payments_enabled : false,
+                  });
+                }}
+                className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-400 cursor-pointer"
+              />
+              <span>Enable sign-ups</span>
+            </label>
           </div>
 
-          <label className="inline-flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer select-none shrink-0">
-            <input
-              type="checkbox"
-              name="monzo_payments_enabled"
-              checked={form.monzo_payments_enabled}
-              onChange={(e) =>
-                setForm({ ...form, monzo_payments_enabled: e.target.checked })
-              }
-              className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-400 cursor-pointer"
-            />
-            <span>Enable Monzo payments</span>
-          </label>
-        </div>
+          {/* Step 2 (cascades under Step 1): Session payments */}
+          <div
+            className={cn(
+              "ml-2 pl-4 border-l-2 space-y-4 transition-opacity",
+              form.session_signups_enabled
+                ? "border-brand-300 dark:border-brand-700"
+                : "border-slate-200 dark:border-slate-800 opacity-60"
+            )}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <CreditCard className="h-4 w-4 mt-0.5 shrink-0 text-brand-700 dark:text-brand-300" />
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Session payments
+                    </h4>
+                    <Badge tone={form.payments_enabled ? "brand" : "neutral"}>
+                      {form.payments_enabled ? "On" : "Off"}
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Unlocks the Payments tab and per-session fees. Sessions created while off are
+                    automatically marked paid.
+                  </p>
+                </div>
+              </div>
 
-        {form.monzo_payments_enabled && (
-          <div className="space-y-5 pt-1">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Input
-                label="Monzo.me username"
-                name="monzo_username"
-                value={form.monzo_username}
-                onChange={(e) => setForm({ ...form, monzo_username: e.target.value })}
-                placeholder="e.g. londonbadminton"
-                hint={
-                  cleanedPreviewUser
-                    ? `Link preview: https://monzo.me/${cleanedPreviewUser}/${previewPrice}?d=BMT-S12P45-ALICE`
-                    : "The username after monzo.me/ (you can also paste your full monzo.me link)."
-                }
-                required={form.monzo_payments_enabled}
-              />
-
-              <Input
-                label="Default session price (£ GBP)"
-                name="default_session_price"
-                type="number"
-                min={0}
-                max={9999.99}
-                step="0.01"
-                placeholder="e.g. 8.00"
-                value={form.default_session_price}
-                onChange={(e) =>
-                  setForm({ ...form, default_session_price: e.target.value })
-                }
-                hint="Pre-filled whenever you create a new session (can be changed per session)."
-              />
+              <label
+                className={cn(
+                  "inline-flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-surface px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 select-none shrink-0",
+                  form.session_signups_enabled ? "cursor-pointer" : "cursor-not-allowed"
+                )}
+              >
+                <input
+                  type="checkbox"
+                  name="payments_enabled"
+                  disabled={!form.session_signups_enabled}
+                  checked={form.payments_enabled}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setForm({
+                      ...form,
+                      payments_enabled: checked,
+                      monzo_payments_enabled: checked ? form.monzo_payments_enabled : false,
+                    });
+                  }}
+                  className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-400 cursor-pointer disabled:cursor-not-allowed"
+                />
+                <span>Enable payments</span>
+              </label>
             </div>
 
-            {/* Optional Per-Club Webhook & Monzo Developer API */}
-            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-4 space-y-4">
+            {form.payments_enabled && (
+              <div className="space-y-5 pt-1">
+                <div className="max-w-xs">
+                  <Input
+                    label="Default session price (£ GBP)"
+                    name="default_session_price"
+                    type="number"
+                    min={0}
+                    max={9999.99}
+                    step="0.01"
+                    placeholder="e.g. 8.00"
+                    value={form.default_session_price}
+                    onChange={(e) =>
+                      setForm({ ...form, default_session_price: e.target.value })
+                    }
+                    hint="Pre-filled for new sessions (optional)."
+                  />
+                </div>
+
+                {/* Optional Monzo.me sub-setting */}
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-surface p-4 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                          Monzo.me links &amp; auto-confirmation
+                        </h4>
+                        <Badge tone={form.monzo_payments_enabled ? "brand" : "neutral"}>
+                          {form.monzo_payments_enabled ? "On" : "Optional · Off"}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Give signed-up members a pre-filled Monzo.me link and optionally confirm
+                        payments automatically via webhook.
+                      </p>
+                    </div>
+
+                    <label className="inline-flex items-center gap-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 cursor-pointer select-none shrink-0">
+                      <input
+                        type="checkbox"
+                        name="monzo_payments_enabled"
+                        checked={form.monzo_payments_enabled}
+                        onChange={(e) =>
+                          setForm({ ...form, monzo_payments_enabled: e.target.checked })
+                        }
+                        className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 accent-brand-700 dark:accent-brand-400 cursor-pointer"
+                      />
+                      <span>Enable Monzo payments</span>
+                    </label>
+                  </div>
+
+                  {form.monzo_payments_enabled && (
+                    <div className="space-y-4 pt-1">
+                      <Input
+                        label="Monzo.me username"
+                        name="monzo_username"
+                        value={form.monzo_username}
+                        onChange={(e) => setForm({ ...form, monzo_username: e.target.value })}
+                        placeholder="e.g. londonbadminton"
+                        hint={
+                          cleanedPreviewUser
+                            ? `Link preview: https://monzo.me/${cleanedPreviewUser}/${previewPrice}?d=BMT-S12P45-ALICE`
+                            : "The username after monzo.me/ (or paste your full monzo.me link)."
+                        }
+                        required={form.monzo_payments_enabled}
+                      />
+
+                      {/* Optional Per-Club Webhook & Monzo Developer API */}
+                      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-4 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <Webhook className="h-4 w-4 mt-0.5 shrink-0 text-brand-700 dark:text-brand-300" />
@@ -874,9 +1099,14 @@ export function SettingsPage() {
                   )}
                 </div>
               )}
-            </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </section>
 
       {/* Matchmaking Weights */}

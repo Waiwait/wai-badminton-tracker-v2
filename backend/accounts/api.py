@@ -28,12 +28,20 @@ from .auth_services import (
     get_or_create_google_account,
     is_email_login_enabled,
     is_google_oauth_enabled,
+    redeem_club_invite,
     request_email_login,
+    resolve_active_invite_club,
     sanitize_next_path,
     verify_email_code,
     verify_magic_link,
 )
-from .models import Account, Club, ClubMembership
+from .models import (
+    Account,
+    Club,
+    ClubMembership,
+    ensure_superadmin_in_admins_club,
+    generate_invite_token,
+)
 from .permissions import require_club_admin, require_club_creator, require_superadmin
 
 router = Router()
@@ -50,6 +58,7 @@ class AuthConfigOut(Schema):
 
 class EmailLoginRequestIn(Schema):
     email: str
+    invite_token: str | None = None
 
 
 class EmailLoginRequestOut(Schema):
@@ -61,6 +70,24 @@ class EmailLoginVerifyIn(Schema):
     token: str | None = None
     email: str | None = None
     code: str | None = None
+    invite_token: str | None = None
+
+
+class InviteInfoOut(Schema):
+    club_name: str
+    club_slug: str
+    is_admin_club: bool = False
+    grants_club_creator: bool = False
+
+
+class ClubInviteOut(Schema):
+    invite_enabled: bool
+    invite_token: str | None = None
+    invite_url: str | None = None
+
+
+class ClubInviteUpdateIn(Schema):
+    invite_enabled: bool
 
 
 class AccountUpdateIn(Schema):
@@ -73,6 +100,10 @@ class ClubSummaryOut(Schema):
     slug: str
     max_courts: int
     timezone: str
+    is_admin_club: bool = False
+    session_signups_enabled: bool = False
+    payments_enabled: bool = False
+    monzo_payments_enabled: bool = False
 
 
 class LinkedPlayerOut(Schema):
@@ -96,6 +127,7 @@ class AccountOut(Schema):
     email_verified: bool
     is_superuser: bool
     can_create_clubs: bool
+    invited_club_slug: str | None = None
     memberships: list[MembershipOut] = []
 
 
@@ -163,6 +195,7 @@ class GlobalClubAdminOut(Schema):
     slug: str
     max_courts: int
     timezone: str
+    is_admin_club: bool = False
     created_at: datetime
     member_count: int
     player_count: int
@@ -173,7 +206,36 @@ class GlobalClubAdminOut(Schema):
 # ---- Serialization helpers ----
 
 
-def _serialize_account(account: Account) -> AccountOut:
+def _serialize_club_summary(club: Club) -> ClubSummaryOut:
+    return ClubSummaryOut(
+        id=club.id,
+        name=club.name,
+        slug=club.slug,
+        max_courts=club.max_courts,
+        timezone=club.timezone,
+        is_admin_club=club.is_admin_club,
+        session_signups_enabled=club.session_signups_enabled,
+        payments_enabled=club.payments_enabled,
+        monzo_payments_enabled=club.monzo_payments_enabled,
+    )
+
+
+def _serialize_club_invite(club: Club, request) -> ClubInviteOut:
+    base = get_app_base_url(request)
+    token = club.invite_token if club.invite_enabled and club.invite_token else None
+    url = f"{base}/invite/{token}" if token else None
+    return ClubInviteOut(
+        invite_enabled=club.invite_enabled,
+        invite_token=token,
+        invite_url=url,
+    )
+
+
+def _serialize_account(
+    account: Account,
+    *,
+    invited_club_slug: str | None = None,
+) -> AccountOut:
     memberships = (
         ClubMembership.objects.filter(account=account)
         .select_related("club")
@@ -192,13 +254,7 @@ def _serialize_account(account: Account) -> AccountOut:
                 id=m.id,
                 role=m.role,
                 status=m.status,
-                club=ClubSummaryOut(
-                    id=m.club.id,
-                    name=m.club.name,
-                    slug=m.club.slug,
-                    max_courts=m.club.max_courts,
-                    timezone=m.club.timezone,
-                ),
+                club=_serialize_club_summary(m.club),
                 linked_player=(
                     LinkedPlayerOut(id=linked.id, name=linked.name, verified=linked.verified)
                     if linked
@@ -214,6 +270,7 @@ def _serialize_account(account: Account) -> AccountOut:
         email_verified=account.email_verified,
         is_superuser=account.is_superuser,
         can_create_clubs=account.has_club_creation_permission,
+        invited_club_slug=invited_club_slug,
         memberships=membership_items,
     )
 
@@ -326,7 +383,11 @@ def auth_config(request):
 @router.post("/email/request", response=EmailLoginRequestOut)
 def email_login_request(request, payload: EmailLoginRequestIn):
     try:
-        _, expires_in = request_email_login(payload.email, get_app_base_url(request))
+        _, expires_in = request_email_login(
+            payload.email,
+            get_app_base_url(request),
+            invite_token=payload.invite_token,
+        )
     except AuthServiceError as exc:
         raise HttpError(exc.status_code, exc.detail) from exc
     return EmailLoginRequestOut(status="sent", expires_in_seconds=expires_in)
@@ -336,9 +397,13 @@ def email_login_request(request, payload: EmailLoginRequestIn):
 def email_login_verify(request, payload: EmailLoginVerifyIn):
     try:
         if payload.token:
-            account = verify_magic_link(payload.token)
+            account, invited_club = verify_magic_link(payload.token)
         elif payload.email and payload.code:
-            account = verify_email_code(payload.email, payload.code)
+            account, invited_club = verify_email_code(
+                payload.email,
+                payload.code,
+                invite_token=payload.invite_token,
+            )
         else:
             raise AuthServiceError(
                 400,
@@ -349,13 +414,23 @@ def email_login_verify(request, payload: EmailLoginVerifyIn):
         raise HttpError(exc.status_code, exc.detail) from exc
 
     _login_session(request, account)
-    return _serialize_account(account)
+    return _serialize_account(
+        account,
+        invited_club_slug=invited_club.slug if invited_club is not None else None,
+    )
 
 
 @router.get("/google/start")
-def google_oauth_start(request, next: str | None = None):
+def google_oauth_start(request, next: str | None = None, invite: str | None = None):
     if not is_google_oauth_enabled():
         return _login_error_redirect(request, "google_not_configured")
+
+    invite_token = invite.strip() if invite and invite.strip() else None
+    if invite_token:
+        try:
+            resolve_active_invite_club(invite_token)
+        except AuthServiceError as exc:
+            return _login_error_redirect(request, exc.error_code)
 
     state = secrets.token_urlsafe(32)
     code_verifier, code_challenge = generate_pkce_pair()
@@ -367,6 +442,7 @@ def google_oauth_start(request, next: str | None = None):
         "code_verifier": code_verifier,
         "redirect_uri": redirect_uri,
         "next": safe_next,
+        "invite_token": invite_token,
     }
     authorize_url = build_google_authorize_url(
         state=state,
@@ -401,19 +477,25 @@ def google_oauth_callback(
     ):
         return _login_error_redirect(request, "google_state_mismatch")
 
+    invite_token = saved.get("invite_token")
+    invite_club: Club | None = None
     try:
+        if isinstance(invite_token, str) and invite_token.strip():
+            invite_club = resolve_active_invite_club(invite_token)
         token_response = exchange_google_code(
             code=code,
             code_verifier=str(saved.get("code_verifier", "")),
             redirect_uri=str(saved.get("redirect_uri") or get_google_redirect_uri(request)),
         )
         identity = extract_google_identity(token_response)
-        account = get_or_create_google_account(identity)
+        account = get_or_create_google_account(identity, invite_club=invite_club)
     except AuthServiceError as exc:
         return _login_error_redirect(request, exc.error_code)
 
     _login_session(request, account)
     next_path = sanitize_next_path(saved.get("next"))
+    if invite_club is not None and next_path == "/":
+        next_path = "/onboarding" if invite_club.is_admin_club else f"/c/{invite_club.slug}/sessions"
     base = get_app_base_url(request)
     return HttpResponseRedirect(f"{base}{next_path}")
 
@@ -437,6 +519,67 @@ def update_me(request, payload: AccountUpdateIn):
     request.user.display_name = display_name
     request.user.save(update_fields=["display_name"])
     return _serialize_account(request.user)
+
+
+# ---- Club invite endpoints ----
+
+
+@router.get("/invites/{invite_token}", response=InviteInfoOut)
+def get_invite_info(request, invite_token: str):
+    try:
+        club = resolve_active_invite_club(invite_token)
+    except AuthServiceError as exc:
+        raise HttpError(exc.status_code, exc.detail) from exc
+    if club is None:
+        raise HttpError(404, "This invite link is invalid or has been disabled.")
+    return InviteInfoOut(
+        club_name=club.name,
+        club_slug=club.slug,
+        is_admin_club=club.is_admin_club,
+        grants_club_creator=club.is_admin_club,
+    )
+
+
+@router.post("/invites/{invite_token}/accept", auth=django_auth, response=AccountOut)
+def accept_invite(request, invite_token: str):
+    try:
+        club = resolve_active_invite_club(invite_token)
+    except AuthServiceError as exc:
+        raise HttpError(exc.status_code, exc.detail) from exc
+    if club is None:
+        raise HttpError(404, "This invite link is invalid or has been disabled.")
+    redeem_club_invite(request.user, club)
+    return _serialize_account(request.user, invited_club_slug=club.slug)
+
+
+@router.get("/clubs/{slug}/invite", auth=django_auth, response=ClubInviteOut)
+def get_club_invite(request, slug: str):
+    club, _ = require_club_admin(request.user, slug)
+    if club.invite_enabled and not club.invite_token:
+        club.invite_token = generate_invite_token()
+        club.save(update_fields=["invite_token"])
+    return _serialize_club_invite(club, request)
+
+
+@router.patch("/clubs/{slug}/invite", auth=django_auth, response=ClubInviteOut)
+def update_club_invite(request, slug: str, payload: ClubInviteUpdateIn):
+    club, _ = require_club_admin(request.user, slug)
+    club.invite_enabled = payload.invite_enabled
+    updates = ["invite_enabled"]
+    if club.invite_enabled and not club.invite_token:
+        club.invite_token = generate_invite_token()
+        updates.append("invite_token")
+    club.save(update_fields=updates)
+    return _serialize_club_invite(club, request)
+
+
+@router.post("/clubs/{slug}/invite/rotate", auth=django_auth, response=ClubInviteOut)
+def rotate_club_invite(request, slug: str):
+    club, _ = require_club_admin(request.user, slug)
+    club.invite_token = generate_invite_token()
+    club.invite_enabled = True
+    club.save(update_fields=["invite_token", "invite_enabled"])
+    return _serialize_club_invite(club, request)
 
 
 # ---- Club creation & join-request endpoints ----
@@ -475,21 +618,14 @@ def create_club(request, payload: ClubCreateIn):
     except IntegrityError as exc:
         raise HttpError(409, f"Club slug '{slug}' is already taken.") from exc
 
-    return Status(
-        201,
-        ClubSummaryOut(
-            id=club.id,
-            name=club.name,
-            slug=club.slug,
-            max_courts=club.max_courts,
-            timezone=club.timezone,
-        ),
-    )
+    return Status(201, _serialize_club_summary(club))
 
 
 @router.post("/clubs/{slug}/join", auth=django_auth, response={201: MembershipOut})
 def request_join_club(request, slug: str):
     club = get_object_or_404(Club, slug=slug)
+    if club.is_admin_club:
+        raise HttpError(403, "Joining this club requires a direct invite link.")
     existing = ClubMembership.objects.filter(club=club, account=request.user).first()
 
     if existing is not None:
@@ -516,13 +652,7 @@ def request_join_club(request, slug: str):
             id=membership.id,
             role=membership.role,
             status=membership.status,
-            club=ClubSummaryOut(
-                id=club.id,
-                name=club.name,
-                slug=club.slug,
-                max_courts=club.max_courts,
-                timezone=club.timezone,
-            ),
+            club=_serialize_club_summary(club),
             linked_player=None,
         ),
     )
@@ -725,6 +855,9 @@ def update_global_user(request, user_id: int, payload: GlobalUserUpdateIn):
 
     if update_fields:
         target.save(update_fields=update_fields)
+    if payload.is_superuser is True:
+        ensure_superadmin_in_admins_club(target)
+        target = Account.objects.prefetch_related("club_memberships__club").get(id=target.id)
 
     return _serialize_global_user(target)
 
@@ -753,7 +886,7 @@ def list_global_clubs(request):
             session_count=Count("sessions", distinct=True),
         )
         .prefetch_related(owner_prefetch)
-        .order_by("-created_at", "name")
+        .order_by("-is_admin_club", "-created_at", "name")
     )
 
     return [
@@ -763,6 +896,7 @@ def list_global_clubs(request):
             slug=club.slug,
             max_courts=club.max_courts,
             timezone=club.timezone,
+            is_admin_club=club.is_admin_club,
             created_at=club.created_at,
             member_count=club.member_count,
             player_count=club.player_count,
