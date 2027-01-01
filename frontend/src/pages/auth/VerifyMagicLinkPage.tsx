@@ -14,6 +14,7 @@ export function VerifyMagicLinkPage() {
   const navigate = useNavigate();
   const { setUser } = useAuth();
   const token = searchParams.get("token")?.trim() ?? "";
+  const nextParam = searchParams.get("next");
 
   const [error, setError] = useState<string | null>(
     token ? null : "This sign-in link is missing a verification token."
@@ -27,6 +28,10 @@ export function VerifyMagicLinkPage() {
     verifyEmailLogin({ token })
       .then((account) => {
         setUser(account);
+        if (nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")) {
+          navigate(nextParam, { replace: true });
+          return;
+        }
         if (account.invited_club_slug) {
           const invitedMembership = account.memberships.find(
             (m) => m.club.slug === account.invited_club_slug
@@ -54,7 +59,7 @@ export function VerifyMagicLinkPage() {
             : "This sign-in link is invalid or has expired. Please request a new one."
         );
       });
-  }, [navigate, setUser, token]);
+  }, [navigate, nextParam, setUser, token]);
 
   return (
     <main className="relative min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-canvas">

@@ -16,6 +16,7 @@ import {
   ExternalLink,
   Info,
   LayoutGrid,
+  Link2,
   Lock,
   LockOpen,
   MapPin,
@@ -53,7 +54,14 @@ import { Input, Select } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/context/AuthContext";
-import { cn, formatGbp, formatSessionDate, getTodayLocalIsoDate } from "@/lib/utils";
+import {
+  cn,
+  copyTextToClipboard,
+  formatGbp,
+  formatSessionDate,
+  getSessionShareUrl,
+  getTodayLocalIsoDate,
+} from "@/lib/utils";
 import { PlayerChip } from "@/pages/live/PlayerChip";
 
 const CUSTOM_VENUE_VALUE = "__custom__";
@@ -882,6 +890,20 @@ export function SessionsPage() {
               Summary
             </Button>
           </Link>
+
+          <Button
+            variant="secondary"
+            size="lg"
+            onClick={async () => {
+              const ok = await copyTextToClipboard(getSessionShareUrl(session.uuid));
+              notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
+            }}
+            aria-label={`Copy link for ${session.venue} session`}
+            title="Copy session link"
+          >
+            <Link2 className="h-4 w-4" />
+            Copy link
+          </Button>
         </div>
       </section>
     );
@@ -993,6 +1015,19 @@ export function SessionsPage() {
                 Board
               </Button>
             </Link>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={async () => {
+                const ok = await copyTextToClipboard(getSessionShareUrl(session.uuid));
+                notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
+              }}
+              aria-label={`Copy link for ${session.venue} (${session.date})`}
+              title="Copy session link"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              Copy link
+            </Button>
           </div>
 
           {isAdmin && (
@@ -1112,6 +1147,18 @@ export function SessionsPage() {
               Board
             </Button>
           </Link>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={async () => {
+              const ok = await copyTextToClipboard(getSessionShareUrl(session.uuid));
+              notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
+            }}
+            aria-label={`Copy link for ${session.venue} (${session.date})`}
+            title="Copy session link"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+          </Button>
           {isAdmin && (
             <>
               <Button

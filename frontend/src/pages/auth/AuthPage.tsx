@@ -75,7 +75,7 @@ function getPostLoginPath(account: Account, requestedNext: string | null): strin
 }
 
 export function AuthPage() {
-  const { user, adminClubs, approvedClubs, setUser } = useAuth();
+  const { user, setUser } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -117,15 +117,7 @@ export function AuthPage() {
   }, [resendCooldown]);
 
   if (user) {
-    const firstRegular =
-      adminClubs.find((m) => !m.club.is_admin_club) ??
-      approvedClubs.find((m) => !m.club.is_admin_club);
-    return (
-      <Navigate
-        to={firstRegular ? `/c/${firstRegular.club.slug}/sessions` : "/onboarding"}
-        replace
-      />
-    );
+    return <Navigate to={getPostLoginPath(user, nextParam)} replace />;
   }
 
   async function handleRequestEmail(e: FormEvent) {
@@ -135,7 +127,7 @@ export function AuthPage() {
     setSubmitting(true);
 
     try {
-      await requestEmailLogin(email.trim());
+      await requestEmailLogin(email.trim(), undefined, nextParam ?? undefined);
       setStep("verify");
       setCode("");
       setResendCooldown(30);
@@ -153,7 +145,7 @@ export function AuthPage() {
     setSubmitting(true);
 
     try {
-      await requestEmailLogin(email.trim());
+      await requestEmailLogin(email.trim(), undefined, nextParam ?? undefined);
       setResendCooldown(30);
       setInfo("We sent a fresh sign-in link and 6-digit code.");
     } catch (err) {

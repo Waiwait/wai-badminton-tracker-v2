@@ -27,7 +27,8 @@ export function fetchAuthConfig(): Promise<AuthConfig> {
 
 export function requestEmailLogin(
   email: string,
-  inviteToken?: string
+  inviteToken?: string,
+  next?: string
 ): Promise<{
   status: string;
   expires_in_seconds: number;
@@ -35,6 +36,7 @@ export function requestEmailLogin(
   return apiPost<{ status: string; expires_in_seconds: number }>("/api/accounts/email/request", {
     email,
     ...(inviteToken ? { invite_token: inviteToken } : {}),
+    ...(next && next.startsWith("/") && !next.startsWith("//") ? { next } : {}),
   });
 }
 
