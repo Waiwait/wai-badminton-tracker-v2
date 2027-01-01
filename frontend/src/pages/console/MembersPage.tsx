@@ -49,15 +49,17 @@ export function MembersPage() {
   const { slug = "" } = useParams<{ slug: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const { user, getMembership } = useAuth();
+  const { user, isAdminOf, getMembership } = useAuth();
   const { notify } = useToast();
 
+  const isAdmin = isAdminOf(slug);
   const currentMembership = getMembership(slug);
   const paymentsEnabled = Boolean(currentMembership?.club.payments_enabled);
 
   const requestedTab = searchParams.get("tab");
-  const tab: MembersTab =
-    requestedTab === "accounts"
+  const tab: MembersTab = !isAdmin
+    ? "players"
+    : requestedTab === "accounts"
       ? "accounts"
       : requestedTab === "payments"
         ? "payments"
@@ -128,10 +130,12 @@ export function MembersPage() {
         page: accountsPageNum,
         pageSize: ACCOUNTS_PAGE_SIZE,
       }),
+    enabled: isAdmin,
   });
 
   const needsSeparatePendingQuery = Boolean(
-    membershipsPage &&
+    isAdmin &&
+      membershipsPage &&
       membershipsPage.pending_count > 0 &&
       (membershipsPage.total_pages > 1 || Boolean(trimmedAccountSearch))
   );
@@ -145,7 +149,7 @@ export function MembersPage() {
   const { data: unlinkedPlayersPage } = useQuery({
     queryKey: ["club", slug, "players", "unlinked"],
     queryFn: () => listClubPlayers(slug, { unlinked: true, pageSize: 200 }),
-    enabled: reviewTarget !== null,
+    enabled: isAdmin && reviewTarget !== null,
   });
 
   const players = playersPage?.items ?? [];
@@ -364,22 +368,26 @@ export function MembersPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Members</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            {paymentsEnabled
-              ? "Manage club players, skill ratings, join requests, and session payments."
-              : "Manage club players, adjust skill ratings, and approve member join requests."}
+            {isAdmin
+              ? paymentsEnabled
+                ? "Manage club players, skill ratings, join requests, and session payments."
+                : "Manage club players, adjust skill ratings, and approve member join requests."
+              : "Browse club players, skill tiers, and genders."}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button onClick={openAddPlayer}>
-            <Plus className="h-4 w-4" />
-            Add player
-          </Button>
-        </div>
+        {isAdmin && (
+          <div className="flex items-center gap-2">
+            <Button onClick={openAddPlayer}>
+              <Plus className="h-4 w-4" />
+              Add player
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Pending Join Requests Alert Banner */}
-      {pendingRequests.length > 0 && (
+      {isAdmin && pendingRequests.length > 0 && (
         <section className="rounded-2xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 p-4 sm:p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -425,59 +433,61 @@ export function MembersPage() {
         </section>
       )}
 
-      {/* Segmented Tabs */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Members sections"
-          className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1 self-start"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "players"}
-            onClick={() => handleTabChange("players")}
-            className={cn(
-              "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
-              tab === "players"
-                ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
-                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
-            )}
+      {/* Segmented Tabs (Admin only) */}
+      {isAdmin && (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div
+            role="tablist"
+            aria-label="Members sections"
+            className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800/90 p-1 self-start"
           >
-            Players ({totalPlayers})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "accounts"}
-            onClick={() => handleTabChange("accounts")}
-            className={cn(
-              "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
-              tab === "accounts"
-                ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
-                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
-            )}
-          >
-            Club Accounts ({totalMemberships})
-          </button>
-          {(paymentsEnabled || tab === "payments") && (
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "payments"}
-              onClick={() => handleTabChange("payments")}
+              aria-selected={tab === "players"}
+              onClick={() => handleTabChange("players")}
               className={cn(
                 "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
-                tab === "payments"
+                tab === "players"
                   ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
                   : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
               )}
             >
-              Payments
+              Players ({totalPlayers})
             </button>
-          )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "accounts"}
+              onClick={() => handleTabChange("accounts")}
+              className={cn(
+                "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
+                tab === "accounts"
+                  ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+              )}
+            >
+              Club Accounts ({totalMemberships})
+            </button>
+            {(paymentsEnabled || tab === "payments") && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "payments"}
+                onClick={() => handleTabChange("payments")}
+                className={cn(
+                  "rounded-lg px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer",
+                  tab === "payments"
+                    ? "bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-slate-100"
+                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                )}
+              >
+                Payments
+              </button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {tab === "players" ? (
         <section className="space-y-4">
@@ -531,7 +541,9 @@ export function MembersPage() {
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {!hasActivePlayerFilter
-                  ? "Add your first club player to get started."
+                  ? isAdmin
+                    ? "Add your first club player to get started."
+                    : "No club players have been added yet."
                   : "Try adjusting your search or gender filter."}
               </p>
             </div>
@@ -550,43 +562,47 @@ export function MembersPage() {
                           {player.name}
                         </span>
                         <GenderBadge gender={player.gender} />
-                        {player.verified && (
+                        {isAdmin && player.verified && (
                           <Badge tone="brand">
                             <ShieldCheck className="h-3 w-3" />
                             Linked
                           </Badge>
                         )}
                       </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                        Rating μ {player.mu ?? "—"} · σ {player.sigma ?? "—"}
-                      </p>
+                      {isAdmin && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                          Rating μ {player.mu ?? "—"} · σ {player.sigma ?? "—"}
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => openEditPlayer(player)}
-                      aria-label={`Edit ${player.name}`}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                      <span className="hidden sm:inline">Edit</span>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        if (window.confirm(`Remove ${player.name} from club members?`)) {
-                          deletePlayerMutation.mutate(player.id);
-                        }
-                      }}
-                      aria-label={`Delete ${player.name}`}
-                      className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
+                  {isAdmin && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => openEditPlayer(player)}
+                        aria-label={`Edit ${player.name}`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Edit</span>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          if (window.confirm(`Remove ${player.name} from club members?`)) {
+                            deletePlayerMutation.mutate(player.id);
+                          }
+                        }}
+                        aria-label={`Delete ${player.name}`}
+                        className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

@@ -84,6 +84,17 @@ class Session(models.Model):
     uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     date = models.DateField(default=timezone.localdate)
     start_time = models.TimeField(null=True, blank=True)
+    duration_minutes = models.PositiveSmallIntegerField(
+        default=120,
+        validators=[MinValueValidator(15), MaxValueValidator(1440)],
+        help_text="Descriptive session length in minutes (default 120 = 2 hours).",
+    )
+    court_count = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(1), MaxValueValidator(50)],
+        help_text="Descriptive number of courts booked for this session.",
+    )
     venue = models.CharField(max_length=100, blank=True, default="Main Hall")
     active = models.BooleanField(default=True)
     signup_open = models.BooleanField(default=True)

@@ -307,6 +307,8 @@ export interface SessionInfo {
   club_name: string;
   date: string;
   start_time?: string | null;
+  duration_minutes?: number;
+  court_count?: number | null;
   venue: string;
   active: boolean;
   status?: SessionStatus;

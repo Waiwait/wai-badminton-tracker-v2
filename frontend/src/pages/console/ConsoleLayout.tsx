@@ -94,6 +94,7 @@ export function ConsoleLayout() {
       ]
     : [
         { to: `/c/${slug}/sessions`, label: "Sessions", icon: CalendarDays, badge: 0 },
+        { to: `/c/${slug}/members`, label: "Members", icon: Users, badge: 0 },
         { to: `/c/${slug}/player`, label: "Player", icon: User, badge: 0 },
       ];
 

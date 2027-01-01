@@ -16,6 +16,38 @@ export function formatSessionDate(isoDate: string): string {
   });
 }
 
+function formatClock12h(totalMinutes: number, includePeriod: boolean): string {
+  const wrapped = ((totalMinutes % 1440) + 1440) % 1440;
+  const hour24 = Math.floor(wrapped / 60);
+  const minute = wrapped % 60;
+  const period = hour24 < 12 ? "am" : "pm";
+  const hour12 = hour24 % 12 || 12;
+  const base = minute > 0 ? `${hour12}:${String(minute).padStart(2, "0")}` : String(hour12);
+  return includePeriod ? `${base}${period}` : base;
+}
+
+export function formatSessionTimeRange(
+  startTime?: string | null,
+  durationMinutes?: number | null
+): string | null {
+  if (!startTime) return null;
+  const parts = startTime.split(":");
+  if (parts.length < 2) return startTime;
+  const hours = Number(parts[0]);
+  const minutes = Number(parts[1]);
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return startTime;
+
+  const startTotal = hours * 60 + minutes;
+  const duration = durationMinutes && durationMinutes > 0 ? durationMinutes : 120;
+  const endTotal = (startTotal + duration) % 1440;
+  const startIsPm = (((startTotal % 1440) + 1440) % 1440) >= 720;
+  const endIsPm = endTotal >= 720;
+
+  const startStr = formatClock12h(startTotal, startIsPm !== endIsPm);
+  const endStr = formatClock12h(endTotal, true);
+  return `${startStr} - ${endStr}`;
+}
+
 export function getTodayLocalIsoDate(): string {
   const now = new Date();
   const year = now.getFullYear();

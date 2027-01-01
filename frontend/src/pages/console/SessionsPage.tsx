@@ -59,6 +59,7 @@ import {
   copyTextToClipboard,
   formatGbp,
   formatSessionDate,
+  formatSessionTimeRange,
   getSessionShareUrl,
   getTodayLocalIsoDate,
 } from "@/lib/utils";
@@ -66,6 +67,7 @@ import { PlayerChip } from "@/pages/live/PlayerChip";
 
 const CUSTOM_VENUE_VALUE = "__custom__";
 const SESSIONS_PAGE_SIZE = 10;
+const DEFAULT_DURATION_MINUTES = 120;
 
 function resolveStatus(session: SessionInfo): SessionStatus {
   if (session.status) return session.status;
@@ -76,18 +78,21 @@ function formatCount(count: number, singular: string, plural = `${singular}s`): 
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-function formatStartTime(raw?: string | null): string | null {
-  if (!raw) return null;
-  const parts = raw.split(":");
-  if (parts.length >= 2) {
-    return `${parts[0].padStart(2, "0")}:${parts[1].padStart(2, "0")}`;
-  }
-  return raw;
-}
-
 function toInputTime(raw?: string | null): string {
   if (!raw) return "";
   return raw.slice(0, 5);
+}
+
+function minutesToHoursInput(durationMinutes?: number | null): string {
+  const mins = durationMinutes && durationMinutes > 0 ? durationMinutes : DEFAULT_DURATION_MINUTES;
+  const hours = mins / 60;
+  return Number.isInteger(hours) ? String(hours) : String(Number(hours.toFixed(2)));
+}
+
+function parseHoursToMinutes(raw: string): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_DURATION_MINUTES;
+  return Math.max(15, Math.min(1440, Math.round(parsed * 60)));
 }
 
 export function SessionsPage() {
@@ -113,10 +118,11 @@ export function SessionsPage() {
   const [saveCustomVenue, setSaveCustomVenue] = useState(true);
   const [sessionDate, setSessionDate] = useState(getTodayLocalIsoDate);
   const [startTime, setStartTime] = useState("");
+  const [durationHours, setDurationHours] = useState("2");
   const [maxPlayers, setMaxPlayers] = useState("");
   const [sessionPrice, setSessionPrice] = useState("");
   const [signupOpen, setSignupOpen] = useState(true);
-  const [initialCourts, setInitialCourts] = useState("4");
+  const [courtCount, setCourtCount] = useState("4");
 
   // Edit modal state
   const [editingSession, setEditingSession] = useState<SessionInfo | null>(null);
@@ -125,6 +131,8 @@ export function SessionsPage() {
   const [editSaveCustomVenue, setEditSaveCustomVenue] = useState(true);
   const [editDate, setEditDate] = useState(getTodayLocalIsoDate);
   const [editStartTime, setEditStartTime] = useState("");
+  const [editDurationHours, setEditDurationHours] = useState("2");
+  const [editCourtCount, setEditCourtCount] = useState("");
   const [editMaxPlayers, setEditMaxPlayers] = useState("");
   const [editPrice, setEditPrice] = useState("");
   const [editSignupOpen, setEditSignupOpen] = useState(true);
@@ -218,12 +226,15 @@ export function SessionsPage() {
       const isCustom = selectedVenue === CUSTOM_VENUE_VALUE;
       const resolvedVenue = (isCustom ? customVenue : selectedVenue).trim() || "Main Hall";
       const parsedMax = sessionSignupsEnabled && maxPlayers.trim() ? Number(maxPlayers) : null;
+      const parsedCourts = courtCount.trim() ? Number(courtCount) : null;
       const trimmedPrice = sessionPrice.trim();
       const resolvedActive = sessionSignupsEnabled ? createMode === "live" : true;
       return createClubSession(slug, {
         venue: resolvedVenue,
         session_date: sessionDate,
         start_time: startTime.trim() ? `${startTime.trim()}:00` : null,
+        duration_minutes: parseHoursToMinutes(durationHours),
+        court_count: parsedCourts,
         active: resolvedActive,
         signup_open: sessionSignupsEnabled ? signupOpen : false,
         max_players: parsedMax,
@@ -234,7 +245,7 @@ export function SessionsPage() {
               ? { price: "0.00" }
               : {}
           : {}),
-        initial_courts: Number(initialCourts) || 0,
+        initial_courts: Math.min(parsedCourts ?? 0, maxCourts),
         save_venue: isCustom && saveCustomVenue,
       });
     },
@@ -264,6 +275,7 @@ export function SessionsPage() {
       const isCustom = editSelectedVenue === CUSTOM_VENUE_VALUE;
       const resolvedVenue = (isCustom ? editCustomVenue : editSelectedVenue).trim() || "Main Hall";
       const trimmedTime = editStartTime.trim();
+      const trimmedCourts = editCourtCount.trim();
       const trimmedMax = editMaxPlayers.trim();
       const trimmedPrice = editPrice.trim();
       const showPriceInEdit = paymentsEnabled || editingSession.price != null;
@@ -272,6 +284,9 @@ export function SessionsPage() {
         session_date: editDate,
         start_time: trimmedTime ? `${trimmedTime}:00` : undefined,
         clear_start_time: !trimmedTime,
+        duration_minutes: parseHoursToMinutes(editDurationHours),
+        court_count: trimmedCourts ? Number(trimmedCourts) : undefined,
+        clear_court_count: !trimmedCourts,
         ...(sessionSignupsEnabled
           ? {
               max_players: trimmedMax ? Number(trimmedMax) : undefined,
@@ -415,10 +430,11 @@ export function SessionsPage() {
     setSaveCustomVenue(true);
     setSessionDate(getTodayLocalIsoDate());
     setStartTime(mode === "upcoming" ? "19:00" : "");
+    setDurationHours("2");
     setMaxPlayers("");
     setSessionPrice(settings?.default_session_price ?? "");
     setSignupOpen(true);
-    setInitialCourts(String(Math.min(4, maxCourts)));
+    setCourtCount(String(Math.min(4, maxCourts)));
     setCreateOpen(true);
   }
 
@@ -432,6 +448,8 @@ export function SessionsPage() {
     setEditSaveCustomVenue(true);
     setEditDate(session.date);
     setEditStartTime(toInputTime(session.start_time));
+    setEditDurationHours(minutesToHoursInput(session.duration_minutes));
+    setEditCourtCount(session.court_count != null ? String(session.court_count) : "");
     setEditMaxPlayers(session.max_players ? String(session.max_players) : "");
     setEditPrice(session.price ?? "");
     setEditSignupOpen(session.signup_open ?? true);
@@ -753,7 +771,7 @@ export function SessionsPage() {
   }
 
   function renderLiveHero(session: SessionInfo) {
-    const formattedTime = formatStartTime(session.start_time);
+    const formattedTime = formatSessionTimeRange(session.start_time, session.duration_minutes);
     const formattedPrice =
       session.price && Number(session.price) > 0 ? formatGbp(session.price) : null;
     const isSignedUp = Boolean(session.is_signed_up);
@@ -802,10 +820,12 @@ export function SessionsPage() {
                   {formattedTime}
                 </span>
               )}
-              <span className="inline-flex items-center gap-1.5">
-                <LayoutGrid className="h-4 w-4 text-slate-400 dark:text-slate-500" />
-                Up to {session.max_courts} courts
-              </span>
+              {session.court_count != null && (
+                <span className="inline-flex items-center gap-1.5">
+                  <LayoutGrid className="h-4 w-4 text-slate-400 dark:text-slate-500" />
+                  {formatCount(session.court_count, "court")}
+                </span>
+              )}
               {!sessionSignupsEnabled && session.player_count !== undefined && (
                 <span className="inline-flex items-center gap-1.5 tabular-nums">
                   <Users className="h-4 w-4 text-slate-400 dark:text-slate-500" />
@@ -910,7 +930,7 @@ export function SessionsPage() {
   }
 
   function renderUpcomingCard(session: SessionInfo) {
-    const formattedTime = formatStartTime(session.start_time);
+    const formattedTime = formatSessionTimeRange(session.start_time, session.duration_minutes);
     const formattedPrice =
       session.price && Number(session.price) > 0 ? formatGbp(session.price) : null;
     const isSignedUp = Boolean(session.is_signed_up);
@@ -965,6 +985,12 @@ export function SessionsPage() {
                 <span className="inline-flex items-center gap-1.5">
                   <Clock className="h-4 w-4 text-slate-400 dark:text-slate-500" />
                   {formattedTime}
+                </span>
+              )}
+              {session.court_count != null && (
+                <span className="inline-flex items-center gap-1.5">
+                  <LayoutGrid className="h-4 w-4 text-slate-400 dark:text-slate-500" />
+                  {formatCount(session.court_count, "court")}
                 </span>
               )}
               {!sessionSignupsEnabled && !session.session_signups_enabled && (
@@ -1079,7 +1105,7 @@ export function SessionsPage() {
   }
 
   function renderPastRow(session: SessionInfo) {
-    const formattedTime = formatStartTime(session.start_time);
+    const formattedTime = formatSessionTimeRange(session.start_time, session.duration_minutes);
     const formattedPrice =
       session.price && Number(session.price) > 0 ? formatGbp(session.price) : null;
     const viewerPayment = session.viewer_payment;
@@ -1113,6 +1139,7 @@ export function SessionsPage() {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <span>{formatSessionDate(session.date)}</span>
             {formattedTime && <span>{formattedTime}</span>}
+            {session.court_count != null && <span>{formatCount(session.court_count, "court")}</span>}
             {formattedPrice && <span>{formattedPrice}</span>}
             {session.player_count !== undefined && (
               <span>{formatCount(session.player_count, "sign-up")}</span>
@@ -1572,30 +1599,42 @@ export function SessionsPage() {
             />
           </div>
 
-          <div className={cn("grid grid-cols-1 gap-3", sessionSignupsEnabled && "sm:grid-cols-2")}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
-              label={`Initial courts (0–${maxCourts})`}
-              name="initial_courts"
+              label="Session length (hours)"
+              name="duration_hours"
               type="number"
-              min={0}
-              max={maxCourts}
-              value={initialCourts}
-              onChange={(e) => setInitialCourts(e.target.value)}
+              min={0.5}
+              max={24}
+              step="0.5"
+              value={durationHours}
+              onChange={(e) => setDurationHours(e.target.value)}
               required
             />
-            {sessionSignupsEnabled && (
-              <Input
-                label="Max sign-ups (optional)"
-                name="max_players"
-                type="number"
-                min={1}
-                max={500}
-                placeholder="Unlimited"
-                value={maxPlayers}
-                onChange={(e) => setMaxPlayers(e.target.value)}
-              />
-            )}
+            <Input
+              label="Courts"
+              name="court_count"
+              type="number"
+              min={1}
+              max={50}
+              placeholder="Optional"
+              value={courtCount}
+              onChange={(e) => setCourtCount(e.target.value)}
+            />
           </div>
+
+          {sessionSignupsEnabled && (
+            <Input
+              label="Max sign-ups (optional)"
+              name="max_players"
+              type="number"
+              min={1}
+              max={500}
+              placeholder="Unlimited"
+              value={maxPlayers}
+              onChange={(e) => setMaxPlayers(e.target.value)}
+            />
+          )}
 
           {paymentsEnabled && (
             <Input
@@ -1706,6 +1745,30 @@ export function SessionsPage() {
               type="time"
               value={editStartTime}
               onChange={(e) => setEditStartTime(e.target.value)}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Session length (hours)"
+              name="edit_duration_hours"
+              type="number"
+              min={0.5}
+              max={24}
+              step="0.5"
+              value={editDurationHours}
+              onChange={(e) => setEditDurationHours(e.target.value)}
+              required
+            />
+            <Input
+              label="Courts"
+              name="edit_court_count"
+              type="number"
+              min={1}
+              max={50}
+              placeholder="Optional"
+              value={editCourtCount}
+              onChange={(e) => setEditCourtCount(e.target.value)}
             />
           </div>
 

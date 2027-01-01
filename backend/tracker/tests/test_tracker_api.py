@@ -1,5 +1,6 @@
 import json
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
@@ -1877,4 +1878,117 @@ def test_retention_cleanup_for_ephemeral_tables_and_management_command():
     assert not MonzoWebhookEvent.objects.filter(pk=very_old_matched.pk).exists()
     assert UpcomingMatch.objects.filter(session=sess).count() == 0
     assert "Cleanup complete" in out.getvalue()
+
+
+@pytest.mark.django_db
+def test_session_descriptive_courts_and_duration_defaults_and_edits(client):
+    club, owner = _setup_club_with_owner("courts-club")
+    club.session_signups_enabled = True
+    club.save(update_fields=["session_signups_enabled"])
+    client.force_login(owner)
+
+    # Default duration is 120 mins (2h), descriptive court_count can be set freely
+    created = post_json(
+        client,
+        "/api/tracker/clubs/courts-club/sessions",
+        {
+            "venue": "Main Hall",
+            "start_time": "12:00:00",
+            "active": False,
+            "court_count": 5,
+            "initial_courts": 3,
+        },
+    )
+    assert created.status_code == 201
+    data = created.json()
+    assert data["duration_minutes"] == 120
+    assert data["court_count"] == 5
+
+    # Update duration_minutes and court_count
+    updated = patch_json(
+        client,
+        f"/api/tracker/clubs/courts-club/sessions/{data['uuid']}",
+        {"duration_minutes": 90, "court_count": 2},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["duration_minutes"] == 90
+    assert updated.json()["court_count"] == 2
+
+    # Clear court_count
+    cleared = patch_json(
+        client,
+        f"/api/tracker/clubs/courts-club/sessions/{data['uuid']}",
+        {"clear_court_count": True},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["court_count"] is None
+
+    # Invalid bounds are rejected
+    bad_dur = patch_json(
+        client,
+        f"/api/tracker/clubs/courts-club/sessions/{data['uuid']}",
+        {"duration_minutes": 5},
+    )
+    assert bad_dur.status_code == 400
+
+    bad_courts = patch_json(
+        client,
+        f"/api/tracker/clubs/courts-club/sessions/{data['uuid']}",
+        {"court_count": 0},
+    )
+    assert bad_courts.status_code == 400
+
+
+@pytest.mark.django_db
+def test_non_admin_member_can_list_club_players_without_ratings(client):
+    club, owner = _setup_club_with_owner("dir-club")
+    member_user = Account.objects.create_user(email="member@dir.test", display_name="Alice")
+    ClubMembership.objects.create(
+        club=club,
+        account=member_user,
+        role=ClubMembership.Role.MEMBER,
+        status=ClubMembership.Status.APPROVED,
+    )
+    alice = Player.objects.create(
+        club=club,
+        name="Alice",
+        gender=Player.Gender.FEMALE,
+        mu=Decimal("31.50"),
+        sigma=Decimal("3.20"),
+        account=member_user,
+        verified=True,
+    )
+    Player.objects.create(
+        club=club,
+        name="Bob",
+        gender=Player.Gender.MALE,
+        mu=Decimal("24.00"),
+        sigma=Decimal("4.00"),
+    )
+
+    # Admin sees full rating & account fields
+    client.force_login(owner)
+    admin_resp = client.get("/api/tracker/clubs/dir-club/players")
+    assert admin_resp.status_code == 200
+    admin_alice = next(p for p in admin_resp.json()["items"] if p["id"] == alice.id)
+    assert admin_alice["mu"] == "31.50"
+    assert admin_alice["sigma"] == "3.20"
+    assert admin_alice["account_id"] == member_user.id
+    assert admin_alice["verified"] is True
+    assert admin_alice["skill_tier"] is not None
+
+    # Regular member sees all players with name, gender, and skill_tier, but no mu/sigma/account link
+    client.force_login(member_user)
+    member_resp = client.get("/api/tracker/clubs/dir-club/players?unlinked=true")
+    assert member_resp.status_code == 200
+    items = member_resp.json()["items"]
+    assert [p["name"] for p in items] == ["Alice", "Bob"]
+    for item in items:
+        assert item["mu"] is None
+        assert item["sigma"] is None
+        assert item["account_id"] is None
+        assert item["verified"] is False
+        assert item["skill_tier"] is not None
+        assert item["gender"] in ("M", "F")
+
 
