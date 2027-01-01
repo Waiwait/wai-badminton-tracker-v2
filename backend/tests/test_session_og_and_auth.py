@@ -3,14 +3,17 @@ import re
 import uuid
 from datetime import date, time, timedelta
 from decimal import Decimal
+from io import BytesIO
 from urllib import parse as urllib_parse
 
 import pytest
 from django.conf import settings as django_settings
 from django.core import mail
 from django.utils import timezone
+from PIL import Image
 
 from accounts.models import Club
+from config.og_image import session_og_image_version
 from tracker.models import Session
 
 SAMPLE_INDEX_HTML = """<!doctype html>
@@ -34,7 +37,7 @@ def test_session_cookie_age_is_ten_weeks():
 
 
 @pytest.mark.django_db
-def test_session_share_og_tags_upcoming_with_capacity_and_price(client, settings, tmp_path):
+def test_session_share_og_tags_for_club_sessions_and_session_routes(client, settings, tmp_path):
     (tmp_path / "index.html").write_text(SAMPLE_INDEX_HTML, encoding="utf-8")
     settings.FRONTEND_DIST_DIR = tmp_path
     settings.APP_BASE_URL = "https://wbt.example"
@@ -59,23 +62,74 @@ def test_session_share_og_tags_upcoming_with_capacity_and_price(client, settings
         payments_enabled=True,
     )
 
-    resp = client.get(f"/s/{session.uuid}")
-    assert resp.status_code == 200
-    body = resp.content.decode("utf-8")
-
     expected_date = f"{future_date:%a} {future_date.day} {future_date:%b}"
     expected_title = (
         f"Smash &amp; Drop · {expected_date}, 7:30 - 9:30pm — Court &quot;A&quot; &lt;Main&gt;"
     )
-    assert f"<title>{expected_title}</title>" in body
-    assert f'<meta property="og:title" content="{expected_title}" />' in body
+    expected_version = session_og_image_version(session)
+    expected_image = f"https://wbt.example/og/session/{session.uuid}.png?v={expected_version}"
+
+    # Primary share URL: /c/<slug>/sessions?session=<uuid>
+    club_resp = client.get(f"/c/{club.slug}/sessions?session={session.uuid}")
+    assert club_resp.status_code == 200
+    club_body = club_resp.content.decode("utf-8")
+    assert f"<title>{expected_title}</title>" in club_body
+    assert f'<meta property="og:title" content="{expected_title}" />' in club_body
     assert (
         '<meta property="og:description" '
         'content="16 spots · 4 courts · £6.00 · Sign-ups open · Tap to join" />'
-    ) in body
+    ) in club_body
+    assert (
+        f'<meta property="og:url" content="https://wbt.example/c/{club.slug}/sessions?session={session.uuid}" />'
+    ) in club_body
+    assert f'<meta property="og:image" content="{expected_image}" />' in club_body
+    assert '<meta name="twitter:card" content="summary_large_image" />' in club_body
+
+    # Wrong club slug should not expose session meta
+    wrong_club_resp = client.get(f"/c/other-club/sessions?session={session.uuid}")
+    assert wrong_club_resp.status_code == 200
+    assert 'property="og:title"' not in wrong_club_resp.content.decode("utf-8")
+
+    # Direct /s/<uuid> route still gets OG tags
+    resp = client.get(f"/s/{session.uuid}")
+    assert resp.status_code == 200
+    body = resp.content.decode("utf-8")
     assert f'<meta property="og:url" content="https://wbt.example/s/{session.uuid}" />' in body
-    assert '<meta property="og:image" content="https://wbt.example/static/og-share.png" />' in body
-    assert '<meta name="twitter:card" content="summary_large_image" />' in body
+    assert f'<meta property="og:image" content="{expected_image}" />' in body
+
+
+@pytest.mark.django_db
+def test_session_og_image_endpoint_renders_1200x630_png(client):
+    club = Club.objects.create(
+        name="Sunday Badminton",
+        slug="sunday-badminton",
+        session_signups_enabled=True,
+    )
+    session = Session.objects.create(
+        club=club,
+        date=timezone.localdate() + timedelta(days=2),
+        start_time=time(19, 0),
+        duration_minutes=120,
+        court_count=4,
+        venue="Westway Sports Centre",
+        active=False,
+        signup_open=True,
+        max_players=16,
+        price=Decimal("8.50"),
+        payments_enabled=True,
+    )
+
+    resp = client.get(f"/og/session/{session.uuid}.png")
+    assert resp.status_code == 200
+    assert resp["Content-Type"] == "image/png"
+    assert "max-age=3600" in resp["Cache-Control"]
+
+    with Image.open(BytesIO(resp.content)) as img:
+        assert img.format == "PNG"
+        assert img.size == (1200, 630)
+
+    missing_resp = client.get(f"/og/session/{uuid.uuid4()}.png")
+    assert missing_resp.status_code == 404
 
 
 @pytest.mark.django_db

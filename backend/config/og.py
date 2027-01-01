@@ -5,22 +5,23 @@ import re
 from dataclasses import dataclass
 from uuid import UUID
 
-from django.conf import settings
 from django.utils import timezone
 
 from accounts.auth_services import get_app_base_url
 from tracker.models import Session
 
+from .og_image import OUT_HEIGHT, OUT_WIDTH, session_og_image_version
+
 SESSION_ROUTE_RE = re.compile(r"^/s/(?P<uuid>[0-9a-fA-F-]{36})(?P<summary>/summary)?/?$")
+CLUB_SESSIONS_ROUTE_RE = re.compile(r"^/c/(?P<slug>[^/]+)/sessions/?$")
 TITLE_TAG_RE = re.compile(r"<title>.*?</title>", re.IGNORECASE | re.DOTALL)
 META_DESCRIPTION_RE = re.compile(
     r'<meta\s+name="description"\s+content="[^"]*"\s*/?>',
     re.IGNORECASE | re.DOTALL,
 )
 
-OG_IMAGE_FILENAME = "og-share.png"
-OG_IMAGE_WIDTH = "1200"
-OG_IMAGE_HEIGHT = "630"
+OG_IMAGE_WIDTH = str(OUT_WIDTH)
+OG_IMAGE_HEIGHT = str(OUT_HEIGHT)
 
 
 @dataclass(frozen=True)
@@ -65,21 +66,46 @@ def _session_status(session: Session) -> str:
     return "past"
 
 
+def _resolve_session_for_request(request) -> tuple[Session | None, bool, str | None]:
+    """Return (session, is_summary, canonical_path_with_query) for shareable routes."""
+    club_match = CLUB_SESSIONS_ROUTE_RE.match(request.path)
+    if club_match:
+        raw_uuid = (request.GET.get("session") or "").strip()
+        if not raw_uuid:
+            return None, False, None
+        try:
+            session_uuid = UUID(raw_uuid)
+        except ValueError:
+            return None, False, None
+        slug = club_match.group("slug")
+        session = (
+            Session.objects.select_related("club")
+            .filter(uuid=session_uuid, club__slug=slug)
+            .first()
+        )
+        if session is None:
+            return None, False, None
+        return session, False, f"/c/{slug}/sessions?session={session.uuid}"
+
+    session_match = SESSION_ROUTE_RE.match(request.path)
+    if session_match:
+        try:
+            session_uuid = UUID(session_match.group("uuid"))
+        except ValueError:
+            return None, False, None
+        session = Session.objects.select_related("club").filter(uuid=session_uuid).first()
+        if session is None:
+            return None, False, None
+        return session, bool(session_match.group("summary")), request.path
+
+    return None, False, None
+
+
 def build_session_page_meta(request) -> PageMeta | None:
-    match = SESSION_ROUTE_RE.match(request.path)
-    if not match:
+    session, is_summary, canonical_path = _resolve_session_for_request(request)
+    if session is None or canonical_path is None:
         return None
 
-    try:
-        session_uuid = UUID(match.group("uuid"))
-    except ValueError:
-        return None
-
-    session = Session.objects.select_related("club").filter(uuid=session_uuid).first()
-    if session is None:
-        return None
-
-    is_summary = bool(match.group("summary"))
     club_name = session.club.name.strip() or "WBT"
     venue = session.venue.strip()
     date_str = _format_session_date(session)
@@ -120,11 +146,9 @@ def build_session_page_meta(request) -> PageMeta | None:
         description = " · ".join(parts)
 
     base_url = get_app_base_url(request).rstrip("/")
-    static_url = settings.STATIC_URL
-    if not static_url.startswith("/"):
-        static_url = f"/{static_url}"
-    image_url = f"{base_url}{static_url}{OG_IMAGE_FILENAME}"
-    page_url = f"{base_url}{request.path}"
+    version = session_og_image_version(session)
+    image_url = f"{base_url}/og/session/{session.uuid}.png?v={version}"
+    page_url = f"{base_url}{canonical_path}"
 
     return PageMeta(
         title=title,

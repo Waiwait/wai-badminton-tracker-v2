@@ -841,40 +841,59 @@ export function SessionsPage() {
             </div>
           </div>
 
-          {isAdmin && (
-            <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => openEditModal(session)}
-                aria-label={`Edit ${session.venue} session`}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                Edit
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={
-                  toggleActiveMutation.isPending &&
-                  toggleActiveMutation.variables?.id === session.id
-                }
-                onClick={() => toggleActiveMutation.mutate(session)}
-              >
-                <Power className="h-3.5 w-3.5" />
-                End session
-              </Button>
+          <div className="flex items-center gap-1">
+            {isAdmin && (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => openEditModal(session)}
+                  aria-label={`Edit ${session.venue} session`}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={
+                    toggleActiveMutation.isPending &&
+                    toggleActiveMutation.variables?.id === session.id
+                  }
+                  onClick={() => toggleActiveMutation.mutate(session)}
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  End session
+                </Button>
+              </>
+            )}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={async () => {
+                const ok = await copyTextToClipboard(
+                  getSessionShareUrl(session.club_slug || slug, session.uuid)
+                );
+                notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
+              }}
+              aria-label={`Copy link for ${session.venue} session`}
+              title="Copy session link"
+              className="px-2 text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+            </Button>
+            {isAdmin && (
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => setDeletingSession(session)}
                 aria-label={`Delete ${session.venue} session`}
-                className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
+                className="px-2 text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {session.viewer_payment && (
@@ -910,20 +929,6 @@ export function SessionsPage() {
               Summary
             </Button>
           </Link>
-
-          <Button
-            variant="secondary"
-            size="lg"
-            onClick={async () => {
-              const ok = await copyTextToClipboard(getSessionShareUrl(session.uuid));
-              notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
-            }}
-            aria-label={`Copy link for ${session.venue} session`}
-            title="Copy session link"
-          >
-            <Link2 className="h-4 w-4" />
-            Copy link
-          </Button>
         </div>
       </section>
     );
@@ -1041,64 +1046,70 @@ export function SessionsPage() {
                 Board
               </Button>
             </Link>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isAdmin && (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={
+                    toggleSignupOpenMutation.isPending &&
+                    toggleSignupOpenMutation.variables?.id === session.id
+                  }
+                  onClick={() => toggleSignupOpenMutation.mutate(session)}
+                >
+                  {isOpen ? (
+                    <>
+                      <Lock className="h-3.5 w-3.5" />
+                      Close sign-ups
+                    </>
+                  ) : (
+                    <>
+                      <LockOpen className="h-3.5 w-3.5" />
+                      Open sign-ups
+                    </>
+                  )}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => openEditModal(session)}
+                  aria-label={`Edit ${session.venue} (${session.date})`}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit
+                </Button>
+              </>
+            )}
             <Button
               variant="ghost"
               size="sm"
               onClick={async () => {
-                const ok = await copyTextToClipboard(getSessionShareUrl(session.uuid));
+                const ok = await copyTextToClipboard(
+                  getSessionShareUrl(session.club_slug || slug, session.uuid)
+                );
                 notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
               }}
               aria-label={`Copy link for ${session.venue} (${session.date})`}
               title="Copy session link"
+              className="px-2 text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
             >
               <Link2 className="h-3.5 w-3.5" />
-              Copy link
             </Button>
-          </div>
-
-          {isAdmin && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                loading={
-                  toggleSignupOpenMutation.isPending &&
-                  toggleSignupOpenMutation.variables?.id === session.id
-                }
-                onClick={() => toggleSignupOpenMutation.mutate(session)}
-              >
-                {isOpen ? (
-                  <>
-                    <Lock className="h-3.5 w-3.5" />
-                    Close sign-ups
-                  </>
-                ) : (
-                  <>
-                    <LockOpen className="h-3.5 w-3.5" />
-                    Open sign-ups
-                  </>
-                )}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => openEditModal(session)}
-                aria-label={`Edit ${session.venue} (${session.date})`}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-                Edit
-              </Button>
+            {isAdmin && (
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => setDeletingSession(session)}
                 aria-label={`Delete ${session.venue} (${session.date})`}
-                className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
+                className="px-2 text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </article>
     );
@@ -1174,18 +1185,6 @@ export function SessionsPage() {
               Board
             </Button>
           </Link>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={async () => {
-              const ok = await copyTextToClipboard(getSessionShareUrl(session.uuid));
-              notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
-            }}
-            aria-label={`Copy link for ${session.venue} (${session.date})`}
-            title="Copy session link"
-          >
-            <Link2 className="h-3.5 w-3.5" />
-          </Button>
           {isAdmin && (
             <>
               <Button
@@ -1206,16 +1205,33 @@ export function SessionsPage() {
               >
                 <Pencil className="h-3.5 w-3.5" />
               </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setDeletingSession(session)}
-                aria-label={`Delete ${session.venue} (${session.date})`}
-                className="text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
             </>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={async () => {
+              const ok = await copyTextToClipboard(
+                getSessionShareUrl(session.club_slug || slug, session.uuid)
+              );
+              notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
+            }}
+            aria-label={`Copy link for ${session.venue} (${session.date})`}
+            title="Copy session link"
+            className="px-2 text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200"
+          >
+            <Link2 className="h-3.5 w-3.5" />
+          </Button>
+          {isAdmin && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDeletingSession(session)}
+              aria-label={`Delete ${session.venue} (${session.date})`}
+              className="px-2 text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
           )}
         </div>
       </div>

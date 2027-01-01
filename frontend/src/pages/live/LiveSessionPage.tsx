@@ -384,7 +384,9 @@ export function LiveSessionPage() {
               variant="ghost"
               size="sm"
               onClick={async () => {
-                const ok = await copyTextToClipboard(getSessionShareUrl(session.uuid));
+                const ok = await copyTextToClipboard(
+                  getSessionShareUrl(session.club_slug, session.uuid)
+                );
                 notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
               }}
               aria-label="Copy session link"
