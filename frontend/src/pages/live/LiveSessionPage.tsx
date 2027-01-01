@@ -6,6 +6,8 @@ import {
   ChevronRight,
   History,
   LayoutGrid,
+  Link2,
+  LogIn,
   Play,
   Plus,
   RefreshCw,
@@ -42,7 +44,14 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { useToast } from "@/components/ui/Toast";
-import { cn, formatGbp, formatSessionDate } from "@/lib/utils";
+import { useAuth } from "@/context/AuthContext";
+import {
+  cn,
+  copyTextToClipboard,
+  formatGbp,
+  formatSessionDate,
+  getSessionShareUrl,
+} from "@/lib/utils";
 import { AddSessionPlayersModal } from "./AddSessionPlayersModal";
 import { AdminControlsPanel } from "./AdminControlsPanel";
 import { CourtCard } from "./CourtCard";
@@ -53,6 +62,7 @@ type MobileTab = "courts" | "players" | "tools" | "history";
 
 export function LiveSessionPage() {
   const { uuid = "" } = useParams<{ uuid: string }>();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
   const { notify } = useToast();
 
@@ -342,6 +352,15 @@ export function LiveSessionPage() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {!user && sessionStatus === "live" && (
+              <Link to={`/login?next=${encodeURIComponent(`/s/${session.uuid}`)}`}>
+                <Button size="sm">
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span>Sign in</span>
+                </Button>
+              </Link>
+            )}
+
             {sessionStatus === "live" &&
               isClubMember &&
               hasLinkedPlayer &&
@@ -359,6 +378,19 @@ export function LiveSessionPage() {
               )}
 
             <ThemeToggle />
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={async () => {
+                const ok = await copyTextToClipboard(getSessionShareUrl(session.uuid));
+                notify(ok ? "Session link copied" : "Could not copy link", ok ? "success" : "error");
+              }}
+              aria-label="Copy session link"
+              title="Copy session link"
+            >
+              <Link2 className="h-4 w-4" />
+            </Button>
 
             <Button
               variant="ghost"
@@ -400,6 +432,14 @@ export function LiveSessionPage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {!user && (
+                <Link to={`/login?next=${encodeURIComponent(`/s/${session.uuid}`)}`}>
+                  <Button size="sm">
+                    <LogIn className="h-3.5 w-3.5" />
+                    {signupsEnabled && isSignupOpen ? "Sign in to join" : "Sign in"}
+                  </Button>
+                </Link>
+              )}
               {signupsEnabled && isClubMember && hasLinkedPlayer && (
                 <>
                   {isSignedUp ? (

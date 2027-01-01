@@ -60,6 +60,7 @@ class AuthConfigOut(Schema):
 class EmailLoginRequestIn(Schema):
     email: str
     invite_token: str | None = None
+    next: str | None = None
 
 
 class EmailLoginRequestOut(Schema):
@@ -428,6 +429,7 @@ def email_login_request(request, payload: EmailLoginRequestIn):
             payload.email,
             get_app_base_url(request),
             invite_token=payload.invite_token,
+            next_path=payload.next,
         )
     except AuthServiceError as exc:
         raise HttpError(exc.status_code, exc.detail) from exc

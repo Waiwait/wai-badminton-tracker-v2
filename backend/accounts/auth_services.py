@@ -291,6 +291,7 @@ def request_email_login(
     app_base_url: str,
     *,
     invite_token: str | None = None,
+    next_path: str | None = None,
 ) -> tuple[EmailLoginChallenge, int]:
     """Create a single-use magic-link + 6-digit code challenge and email it."""
     if not is_email_login_enabled():
@@ -354,7 +355,11 @@ def request_email_login(
         expires_at=now + timedelta(minutes=expiry_minutes),
     )
 
-    verify_url = f"{app_base_url.rstrip('/')}/auth/verify?{urllib_parse.urlencode({'token': raw_token})}"
+    verify_params: dict[str, str] = {"token": raw_token}
+    safe_next = sanitize_next_path(next_path)
+    if safe_next != "/":
+        verify_params["next"] = safe_next
+    verify_url = f"{app_base_url.rstrip('/')}/auth/verify?{urllib_parse.urlencode(verify_params)}"
     try:
         _send_login_email(
             to_email=email,
