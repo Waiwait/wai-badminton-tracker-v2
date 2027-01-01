@@ -1097,9 +1097,10 @@ describe("Session member sign-up and upcoming/past filtering", () => {
     expect(screen.queryByText("Bob")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /toggle sign-ups \(1\/16\)/i }));
     expect(screen.getByText("Bob")).toBeInTheDocument();
-    // Admin-only actions and nav links are hidden, while Player tab is visible to members
+    // Admin-only actions and Settings link are hidden, while Members and Player tabs are visible to members
     expect(screen.queryByRole("button", { name: /schedule session/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /members/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /settings/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: /members/i }).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByRole("link", { name: /player/i }).length).toBeGreaterThanOrEqual(1);
 
     // Sign up for Friday session
@@ -1124,7 +1125,7 @@ describe("Session member sign-up and upcoming/past filtering", () => {
     unmount();
 
     // Regular member visiting an admin-only route sees access guard
-    renderApp(["/c/london-smash/roster"]);
+    renderApp(["/c/london-smash/settings"]);
     expect(await screen.findByText("Club admin access required")).toBeInTheDocument();
   });
 
@@ -1285,12 +1286,238 @@ describe("Session member sign-up and upcoming/past filtering", () => {
       venue: "Friday Sports Centre",
       session_date: "2027-01-01",
       start_time: "19:30:00",
+      duration_minutes: 120,
+      court_count: 4,
       active: false,
       signup_open: true,
       max_players: 20,
       initial_courts: 4,
       save_venue: true,
     });
+  });
+
+  it("displays descriptive court count and formatted time range (e.g. 12 - 2pm) on sessions", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              email: "owner@smash.com",
+              display_name: "Wai",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: true,
+              memberships: [
+                {
+                  id: 10,
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                    session_signups_enabled: true,
+                  },
+                  role: "owner",
+                  status: "approved",
+                  linked_player: null,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+
+      if (url.includes("/memberships")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [],
+              total: 0,
+              page: 1,
+              page_size: 25,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+              pending_count: 0,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+
+      if (url.endsWith("/api/tracker/clubs/london-smash/settings")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 1,
+              name: "London Smash",
+              slug: "london-smash",
+              max_courts: 4,
+              timezone: "Europe/London",
+              venues: ["Main Hall"],
+              games_played_weight: 20,
+              fairness_weight: 5,
+              played_with_weight: 5,
+              played_against_weight: 5,
+              gender_weight: 5,
+              skill_difference_weight: 2,
+              session_signups_enabled: true,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+
+      if (url.includes("/api/tracker/clubs/london-smash/sessions")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 301,
+                  uuid: "33333333-3333-3333-3333-333333333333",
+                  club_slug: "london-smash",
+                  club_name: "London Smash",
+                  date: "2027-01-03",
+                  start_time: "12:00:00",
+                  duration_minutes: 120,
+                  court_count: 3,
+                  venue: "Sunday Hall",
+                  active: true,
+                  status: "live",
+                  signup_open: true,
+                  max_players: 16,
+                  session_signups_enabled: true,
+                  max_courts: 4,
+                  player_count: 0,
+                  match_count: 0,
+                  is_signed_up: false,
+                  signed_up_players: [],
+                },
+              ],
+              total: 1,
+              page: 1,
+              page_size: 10,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/sessions"]);
+
+    expect(await screen.findByText("Sunday Hall")).toBeInTheDocument();
+    expect(screen.getByText("12 - 2pm")).toBeInTheDocument();
+    expect(screen.getByText("3 courts")).toBeInTheDocument();
+    expect(screen.queryByText(/up to 4 courts/i)).not.toBeInTheDocument();
+  });
+
+  it("allows non-admin members to view all club players in Members without ratings or admin actions", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input.toString();
+
+      if (url.endsWith("/api/accounts/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 2,
+              email: "alice@smash.com",
+              display_name: "Alice",
+              email_verified: true,
+              is_superuser: false,
+              can_create_clubs: false,
+              memberships: [
+                {
+                  id: 20,
+                  club: {
+                    id: 1,
+                    name: "London Smash",
+                    slug: "london-smash",
+                    max_courts: 4,
+                    timezone: "Europe/London",
+                    session_signups_enabled: true,
+                  },
+                  role: "member",
+                  status: "approved",
+                  linked_player: { id: 101, name: "Alice", gender: "F" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+
+      if (url.includes("/api/tracker/clubs/london-smash/players")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 101,
+                  name: "Alice",
+                  gender: "F",
+                  mu: null,
+                  sigma: null,
+                  skill_tier: "black",
+                  account_id: null,
+                  verified: false,
+                },
+                {
+                  id: 102,
+                  name: "Bob",
+                  gender: "M",
+                  mu: null,
+                  sigma: null,
+                  skill_tier: "blue",
+                  account_id: null,
+                  verified: false,
+                },
+              ],
+              total: 2,
+              page: 1,
+              page_size: 25,
+              total_pages: 1,
+              has_next: false,
+              has_previous: false,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    renderApp(["/c/london-smash/members"]);
+
+    expect(await screen.findByText("Bob")).toBeInTheDocument();
+    expect(screen.getAllByText("Alice").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Women").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Men").length).toBeGreaterThanOrEqual(1);
+
+    // Non-admins should not see rating numbers, Add player, tabs, or edit/delete actions
+    expect(screen.queryByText(/rating μ/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /add player/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /club accounts/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /edit alice/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /delete alice/i })).not.toBeInTheDocument();
+    expect(
+      fetchSpy.mock.calls.some(([input]) =>
+        (typeof input === "string" ? input : input.toString()).includes("/memberships")
+      )
+    ).toBe(false);
   });
 });
 

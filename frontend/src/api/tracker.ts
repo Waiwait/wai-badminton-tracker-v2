@@ -221,6 +221,8 @@ export function createClubSession(
     venue: string;
     session_date?: string;
     start_time?: string | null;
+    duration_minutes?: number;
+    court_count?: number | null;
     active?: boolean;
     signup_open?: boolean;
     max_players?: number | null;
@@ -240,6 +242,9 @@ export function updateClubSession(
     session_date?: string;
     start_time?: string | null;
     clear_start_time?: boolean;
+    duration_minutes?: number;
+    court_count?: number | null;
+    clear_court_count?: boolean;
     active?: boolean;
     signup_open?: boolean;
     max_players?: number | null;

@@ -35,6 +35,28 @@ def _format_session_date(session: Session) -> str:
     return f"{session.date:%a} {session.date.day} {session.date:%b}"
 
 
+def _format_clock_12h(total_minutes: int, *, include_period: bool) -> str:
+    wrapped = total_minutes % (24 * 60)
+    hour_24, minute = divmod(wrapped, 60)
+    period = "am" if hour_24 < 12 else "pm"
+    hour_12 = hour_24 % 12 or 12
+    base = f"{hour_12}:{minute:02d}" if minute else str(hour_12)
+    return f"{base}{period}" if include_period else base
+
+
+def _format_session_time_range(session: Session) -> str:
+    if session.start_time is None:
+        return ""
+    start_minutes = session.start_time.hour * 60 + session.start_time.minute
+    duration = session.duration_minutes or 120
+    end_minutes = (start_minutes + duration) % (24 * 60)
+    start_is_pm = (start_minutes % (24 * 60)) >= 12 * 60
+    end_is_pm = end_minutes >= 12 * 60
+    start_str = _format_clock_12h(start_minutes, include_period=start_is_pm != end_is_pm)
+    end_str = _format_clock_12h(end_minutes, include_period=True)
+    return f"{start_str} - {end_str}"
+
+
 def _session_status(session: Session) -> str:
     if session.active:
         return "live"
@@ -61,7 +83,7 @@ def build_session_page_meta(request) -> PageMeta | None:
     club_name = session.club.name.strip() or "WBT"
     venue = session.venue.strip()
     date_str = _format_session_date(session)
-    time_str = session.start_time.strftime("%H:%M") if session.start_time else ""
+    time_str = _format_session_time_range(session)
 
     if is_summary:
         title = f"{club_name} Summary · {date_str}"
@@ -78,6 +100,9 @@ def build_session_page_meta(request) -> PageMeta | None:
         if session.max_players is not None:
             spot_label = "spot" if session.max_players == 1 else "spots"
             parts.append(f"{session.max_players} {spot_label}")
+        if session.court_count is not None:
+            court_label = "court" if session.court_count == 1 else "courts"
+            parts.append(f"{session.court_count} {court_label}")
         if session.price is not None and session.price > 0:
             parts.append(f"£{session.price:.2f}")
 

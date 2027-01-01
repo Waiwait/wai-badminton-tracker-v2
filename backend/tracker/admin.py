@@ -30,6 +30,8 @@ class SessionAdmin(admin.ModelAdmin):
         "club",
         "date",
         "start_time",
+        "duration_minutes",
+        "court_count",
         "venue",
         "price",
         "active",

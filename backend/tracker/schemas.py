@@ -247,6 +247,8 @@ class SessionOut(Schema):
     club_name: str
     date: date
     start_time: time | None = None
+    duration_minutes: int = 120
+    court_count: int | None = None
     venue: str
     active: bool
     status: Literal["live", "upcoming", "past"]
@@ -284,6 +286,8 @@ class SessionCreateIn(Schema):
     venue: str = "Main Hall"
     session_date: date | None = None
     start_time: time | None = None
+    duration_minutes: int = 120
+    court_count: int | None = None
     active: bool = True
     signup_open: bool = True
     max_players: int | None = None
@@ -297,6 +301,9 @@ class SessionUpdateIn(Schema):
     session_date: date | None = None
     start_time: time | None = None
     clear_start_time: bool = False
+    duration_minutes: int | None = None
+    court_count: int | None = None
+    clear_court_count: bool = False
     active: bool | None = None
     signup_open: bool | None = None
     max_players: int | None = None

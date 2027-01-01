@@ -50,6 +50,7 @@ import {
   copyTextToClipboard,
   formatGbp,
   formatSessionDate,
+  formatSessionTimeRange,
   getSessionShareUrl,
 } from "@/lib/utils";
 import { AddSessionPlayersModal } from "./AddSessionPlayersModal";
@@ -280,7 +281,7 @@ export function LiveSessionPage() {
   const isSignedUp = Boolean(session.is_signed_up);
   const playerCount = session.player_count ?? state.waiting_players.length + state.paused_players.length;
   const isFull = session.max_players != null && playerCount >= session.max_players;
-  const formattedStartTime = session.start_time ? session.start_time.slice(0, 5) : null;
+  const formattedStartTime = formatSessionTimeRange(session.start_time, session.duration_minutes);
   const formattedPrice =
     session.price && Number(session.price) > 0 ? formatGbp(session.price) : null;
   const viewerPaid = session.viewer_payment?.status === "paid";
@@ -423,7 +424,10 @@ export function LiveSessionPage() {
             <div className="space-y-0.5">
               <p className="font-medium">
                 Scheduled session · {session.date}
-                {formattedStartTime ? ` at ${formattedStartTime}` : ""}
+                {formattedStartTime ? ` · ${formattedStartTime}` : ""}
+                {session.court_count != null
+                  ? ` · ${session.court_count} ${session.court_count === 1 ? "court" : "courts"}`
+                  : ""}
                 {formattedPrice ? ` · ${formattedPrice}` : ""}
               </p>
               <p className="text-xs text-sky-800/80 dark:text-sky-200/80">

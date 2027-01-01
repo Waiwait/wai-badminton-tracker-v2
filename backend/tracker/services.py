@@ -306,6 +306,8 @@ def serialize_session(
         club_name=session.club.name,
         date=session.date,
         start_time=session.start_time,
+        duration_minutes=session.duration_minutes,
+        court_count=session.court_count,
         venue=session.venue,
         active=session.active,
         status=get_session_status(session, club_today=club_today),

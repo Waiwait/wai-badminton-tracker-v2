@@ -211,16 +211,21 @@ def _serialize_club_settings(club: Club, request=None) -> ClubSettingsOut:
     )
 
 
-def _serialize_player(player: Player, *, skill_tier: SkillTier | None = None) -> PlayerOut:
+def _serialize_player(
+    player: Player,
+    *,
+    skill_tier: SkillTier | None = None,
+    include_admin_fields: bool = True,
+) -> PlayerOut:
     return PlayerOut(
         id=player.id,
         name=player.name,
         gender=player.gender,  # type: ignore[arg-type]
-        mu=player.mu,
-        sigma=player.sigma,
+        mu=player.mu if include_admin_fields else None,
+        sigma=player.sigma if include_admin_fields else None,
         skill_tier=skill_tier,
-        account_id=player.account_id,
-        verified=player.verified,
+        account_id=player.account_id if include_admin_fields else None,
+        verified=player.verified if include_admin_fields else False,
     )
 
 
@@ -355,7 +360,8 @@ def list_club_players(
     page: int = 1,
     page_size: int = 50,
 ):
-    club, _ = require_club_admin(request.user, slug)
+    club, membership = require_club_member(request.user, slug)
+    is_admin = membership.is_club_admin
     bounded_page = max(1, page)
     bounded_size = max(1, min(page_size, 200))
 
@@ -364,7 +370,7 @@ def list_club_players(
         qs = qs.filter(name__icontains=q.strip())
     if gender in ("M", "F"):
         qs = qs.filter(gender=gender)
-    if unlinked:
+    if unlinked and is_admin:
         qs = qs.filter(account__isnull=True)
 
     total = qs.count()
@@ -375,7 +381,14 @@ def list_club_players(
 
     skill_tiers = compute_club_skill_tiers(club.id) if page_players else {}
     return PlayerListOut(
-        items=[_serialize_player(p, skill_tier=skill_tiers.get(p.id)) for p in page_players],
+        items=[
+            _serialize_player(
+                p,
+                skill_tier=skill_tiers.get(p.id),
+                include_admin_fields=is_admin,
+            )
+            for p in page_players
+        ],
         total=total,
         page=effective_page,
         page_size=bounded_size,
@@ -843,6 +856,10 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
         raise HttpError(400, f"initial_courts must be between 0 and {club.max_courts}.")
     if payload.max_players is not None and not (1 <= payload.max_players <= 500):
         raise HttpError(400, "max_players must be between 1 and 500.")
+    if not (15 <= payload.duration_minutes <= 1440):
+        raise HttpError(400, "duration_minutes must be between 15 and 1440.")
+    if payload.court_count is not None and not (1 <= payload.court_count <= 50):
+        raise HttpError(400, "court_count must be between 1 and 50.")
 
     if not club.session_signups_enabled and not payload.active:
         raise HttpError(
@@ -853,6 +870,11 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
     venue = _clean_session_venue(payload.venue)
     signup_open = payload.signup_open if club.session_signups_enabled else False
     max_players = payload.max_players if club.session_signups_enabled else None
+    court_count = (
+        payload.court_count
+        if payload.court_count is not None
+        else (payload.initial_courts if payload.initial_courts > 0 else None)
+    )
 
     if club.payments_enabled:
         if payload.price is not None:
@@ -873,6 +895,8 @@ def create_club_session(request, slug: str, payload: SessionCreateIn):
             club=club,
             date=payload.session_date or timezone.localdate(),
             start_time=payload.start_time,
+            duration_minutes=payload.duration_minutes,
+            court_count=court_count,
             venue=venue,
             active=payload.active,
             signup_open=signup_open,
@@ -916,6 +940,16 @@ def update_club_session(request, slug: str, session_uuid: UUID, payload: Session
         session.start_time = None
     elif payload.start_time is not None:
         session.start_time = payload.start_time
+    if payload.duration_minutes is not None:
+        if not (15 <= payload.duration_minutes <= 1440):
+            raise HttpError(400, "duration_minutes must be between 15 and 1440.")
+        session.duration_minutes = payload.duration_minutes
+    if payload.clear_court_count:
+        session.court_count = None
+    elif payload.court_count is not None:
+        if not (1 <= payload.court_count <= 50):
+            raise HttpError(400, "court_count must be between 1 and 50.")
+        session.court_count = payload.court_count
     if payload.active is not None:
         session.active = payload.active
     if payload.signup_open is not None:

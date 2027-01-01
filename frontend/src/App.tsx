@@ -103,14 +103,7 @@ export default function App() {
         <Route index element={<Navigate to="sessions" replace />} />
         <Route path="sessions" element={<SessionsPage />} />
         <Route path="player" element={<PlayerPage />} />
-        <Route
-          path="members"
-          element={
-            <RequireClubAdmin>
-              <MembersPage />
-            </RequireClubAdmin>
-          }
-        />
+        <Route path="members" element={<MembersPage />} />
         <Route path="roster" element={<Navigate to="../members" replace />} />
         <Route path="payments" element={<Navigate to="../members?tab=payments" replace />} />
         <Route

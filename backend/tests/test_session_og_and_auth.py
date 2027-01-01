@@ -49,6 +49,8 @@ def test_session_share_og_tags_upcoming_with_capacity_and_price(client, settings
         club=club,
         date=future_date,
         start_time=time(19, 30),
+        duration_minutes=120,
+        court_count=4,
         venue='Court "A" <Main>',
         active=False,
         signup_open=True,
@@ -62,12 +64,14 @@ def test_session_share_og_tags_upcoming_with_capacity_and_price(client, settings
     body = resp.content.decode("utf-8")
 
     expected_date = f"{future_date:%a} {future_date.day} {future_date:%b}"
-    expected_title = f"Smash &amp; Drop · {expected_date}, 19:30 — Court &quot;A&quot; &lt;Main&gt;"
+    expected_title = (
+        f"Smash &amp; Drop · {expected_date}, 7:30 - 9:30pm — Court &quot;A&quot; &lt;Main&gt;"
+    )
     assert f"<title>{expected_title}</title>" in body
     assert f'<meta property="og:title" content="{expected_title}" />' in body
     assert (
         '<meta property="og:description" '
-        'content="16 spots · £6.00 · Sign-ups open · Tap to join" />'
+        'content="16 spots · 4 courts · £6.00 · Sign-ups open · Tap to join" />'
     ) in body
     assert f'<meta property="og:url" content="https://wbt.example/s/{session.uuid}" />' in body
     assert '<meta property="og:image" content="https://wbt.example/static/og-share.png" />' in body
