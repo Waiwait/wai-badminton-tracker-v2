@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Link, Navigate, Route, Routes, useParams } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
 
 import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/context/AuthContext";
@@ -26,8 +26,14 @@ function FullPageLoader() {
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, isLoading } = useAuth();
+  const location = useLocation();
   if (isLoading) return <FullPageLoader />;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) {
+    const nextPath = `${location.pathname}${location.search}`;
+    const loginUrl =
+      nextPath && nextPath !== "/" ? `/login?next=${encodeURIComponent(nextPath)}` : "/login";
+    return <Navigate to={loginUrl} replace />;
+  }
   return <>{children}</>;
 }
 

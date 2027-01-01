@@ -63,8 +63,8 @@ export function formatGbp(raw?: string | number | null): string | null {
   return `£${num.toFixed(2)}`;
 }
 
-export function getSessionShareUrl(uuid: string): string {
-  return `${window.location.origin}/s/${uuid}`;
+export function getSessionShareUrl(clubSlug: string, uuid: string): string {
+  return `${window.location.origin}/c/${clubSlug}/sessions?session=${uuid}`;
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {

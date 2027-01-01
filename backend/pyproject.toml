@@ -9,6 +9,7 @@ dependencies = [
     "dj-database-url>=2.2,<3.0",
     "gunicorn>=23.0,<24.0",
     "openskill>=6.2,<7.0",
+    "pillow>=11.0,<13.0",
     "psycopg[binary]>=3.2,<4.0",
     "whitenoise>=6.8,<7.0",
 ]
